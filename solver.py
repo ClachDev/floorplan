@@ -6,7 +6,8 @@ robot's lidar map and the plan. Constraints, weighted by their uncertainty:
 
   direction   each edge is horizontal, vertical, on the slant, or perpendicular to it
   tape        taped face-to-face lengths and offsets (sigma 1 cm)
-  wall        the two faces of a wall are parallel and a thickness apart (sigma 5 mm)
+  wall        the two faces of a wall are parallel and a thickness apart, the second face
+              outside the first face's room (sigma 5 mm)
   lidar       named model edges lie on straight wall segments fitted to the August lidar map,
               after a solved similarity transform (sigma 10 cm: the map has ~10 cm of loop drift,
               and walls behind furniture are left out)
@@ -20,6 +21,9 @@ import numpy as np
 
 OUT = os.path.join(os.path.dirname(__file__), "out")
 T_INT, T_EXT, T_PARTY, T_STAIR = 0.10, 0.42, 0.20, 0.20
+# living room / bedroom wall: the only thickness that closes the taped depths against the straight rear wall
+# (4.401 + t + 3.881 = 4.401 + 0.10 + 1.008 + 0.10 + 2.888); the lidar also sees this wall as thicker
+T_LB = 0.21
 
 # --- photo pixels (upright 1600 x 1200 rendition of the marked-up plan) -> initial guesses
 PX = {
@@ -40,7 +44,7 @@ def photo_m(p): return np.array([(p[0] - 1450) / SX, (p[1] - 150) / SY])
 # --- edges: name, from, to, direction (H V A B F), taped length, wall thickness on the room's outside
 EDGES = [
     ("L_n", "L_nw", "L_ne", "H", 4.137, T_EXT), ("L_e", "L_ne", "L_se", "V", 4.401, T_PARTY),
-    ("L_s", "L_se", "L_sw", "H", None, T_INT), ("L_w", "L_sw", "L_nw", "V", None, T_INT),
+    ("L_s", "L_se", "L_sw", "H", None, T_LB), ("L_w", "L_sw", "L_nw", "V", None, T_INT),
     ("O_n", "O_nw", "O_ne", "H", 2.769, T_EXT), ("O_e", "O_ne", "O_se", "V", None, T_INT),
     ("O_s", "O_se", "O_sw", "H", None, T_INT), ("O_w", "O_sw", "O_nw", "V", None, T_INT),
     ("S_n", "S_ne", "S_nw", "A", 2.961, T_EXT), ("S_w", "S_nw", "S_w", "B", None, T_EXT),
@@ -53,7 +57,7 @@ EDGES = [
     ("Y_w", "Y_sw", "Y_nw", "B", None, T_STAIR), ("Y_n", "Y_nw", "Y_ne", "A", None, T_STAIR),
     ("C_n", "C_nw", "C_ne", "H", None, 0.0), ("C_e", "C_ne", "C_se", "V", None, T_INT),
     ("C_s", "C_se", "C_sw", "H", None, T_INT), ("C_w", "C_sw", "C_nw", "V", None, T_INT),
-    ("B_n", "B_nw", "B_ne", "H", None, T_INT), ("B_e", "B_ne", "B_se", "V", 3.881, T_PARTY),
+    ("B_n", "B_nw", "B_ne", "H", None, T_LB), ("B_e", "B_ne", "B_se", "V", 3.881, T_PARTY),
     ("B_s", "B_se", "B_sw", "H", 3.076, T_EXT), ("B_w", "B_sw", "B_nw", "V", None, T_INT),
     ("K_n", "K_nw", "K_ne", "H", None, T_INT), ("K_e", "K_ne", "K_se", "V", 2.888, T_INT),
     ("K_s", "K_se", "K_sw", "H", 4.134, T_EXT), ("K_w", "K_sw", "K_nw", "V", None, T_INT),
@@ -65,13 +69,13 @@ ROOMS = {
     "Living room": ["L_nw", "L_ne", "L_se", "L_sw"], "Office": ["O_nw", "O_ne", "O_se", "O_sw"],
     "Second bedroom": ["S_ne", "S_nw", "S_w", "S_s", "S_se"],
     "Hall": ["H_ne", "H_nk", "H_w1", "H_w2", "H_sw", "H_cw", "H_cn", "H_se"],
-    "Lobby": ["Y_ne", "Y_se", "Y_sw", "Y_nw"], "Cupboard": ["C_nw", "C_ne", "C_se", "C_sw"],
+    "End cupboard": ["Y_ne", "Y_se", "Y_sw", "Y_nw"], "Hall cupboard": ["C_nw", "C_ne", "C_se", "C_sw"],
     "Bedroom": ["B_nw", "B_ne", "B_se", "B_sw"], "Kitchen": ["K_nw", "K_ne", "K_se", "K_sw"],
     "Bathroom": ["W_nw", "W_ne", "W_se", "W_sw", "W_k", "W_w"],
 }
 # --- wall pairs: face B is parallel to face A at this distance (0 = same straight wall)
 WALLS = [
-    ("L_w", "O_e", T_INT), ("L_s", "B_n", T_INT), ("L_s", "H_n", T_INT), ("L_s", "O_s", 0), ("L_s", "S_s", 0),
+    ("L_w", "O_e", T_INT), ("L_s", "B_n", T_LB), ("L_s", "H_n", T_INT), ("L_s", "O_s", 0), ("L_s", "S_s", 0),
     ("O_w", "S_e", T_INT), ("S_sw", "H_nw", T_INT), ("H_nw", "Y_n", 0), ("H_w", "Y_e", T_INT), ("H_sw", "Y_s", 0),
     ("H_s2", "K_n", T_INT), ("H_s2", "C_n", 0), ("H_c", "C_w", T_INT), ("K_w", "C_e", T_INT), ("K_w", "W_e", T_INT),
     ("W_n", "C_s", T_INT), ("W_n", "H_s1", T_INT), ("L_e", "B_e", 0), ("B_s", "K_s", 0), ("B_s", "W_s", 0),
@@ -81,7 +85,7 @@ WALLS = [
 OFFSETS = [
     ("L_n", "O_n", 1.79, 0.01),        # balcony return: office front face 1.79 m behind the living front face
     ("H_n", "H_s2", 1.008, 0.01),      # hall width in the straight part
-    ("H_e", "mid:H_w", 8.356, 0.08),   # hall length from the bedroom door to the far wall, taped along the floor
+    ("H_e", "H_w2", 8.356, 0.03),      # hall length from the bedroom door to the far corner by the front door
 ]
 # --- lidar wall segments (map metres, x right, y down, 5 cm grid) -> model edge they belong to
 LIDAR = [
@@ -101,6 +105,7 @@ E = {e[0]: e for e in EDGES}
 NV = len(V)
 IA, IPHI, ITX, ITY, ISC = 2 * NV, 2 * NV + 1, 2 * NV + 2, 2 * NV + 3, 2 * NV + 4
 PRIOR = {e[0]: float(np.linalg.norm(photo_m(PX[e[2]]) - photo_m(PX[e[1]]))) for e in EDGES}
+EDGE_ROOM = {e[0]: next(r for r, names in ROOMS.items() if e[1] in names and e[2] in names) for e in EDGES}
 
 def unpack(p):
     return p[:2 * NV].reshape(NV, 2), p[IA], p[IPHI], p[ITX:ITY + 1], p[ISC]
@@ -112,6 +117,12 @@ def edge_pts(P, name):
 def line_normal(a, b):
     d = b - a
     return np.array([-d[1], d[0]]) / np.linalg.norm(d)
+
+def normal_out(P, name):
+    """Unit normal of an edge pointing out of its room."""
+    a, b = edge_pts(P, name); n = line_normal(a, b)
+    c = np.mean([P[VI[v]] for v in ROOMS[EDGE_ROOM[name]]], axis=0)
+    return -n if n @ (c - a) > 0 else n
 
 def residuals(p):
     P, al, phi, t, sc = unpack(p)
@@ -128,8 +139,8 @@ def residuals(p):
         ln = np.linalg.norm(dv)
         r.append((ln - L) / SIG_TAPE if L else (ln - PRIOR[name]) / SIG_PHOTO)
     for ea, eb, th in WALLS:
-        a1, a2 = edge_pts(P, ea); n = line_normal(a1, a2)
-        for q in edge_pts(P, eb): r.append((abs(n @ (q - a1)) - th) / SIG_WALL)
+        a1 = edge_pts(P, ea)[0]; n = normal_out(P, ea)
+        for q in edge_pts(P, eb): r.append((n @ (q - a1) - th) / SIG_WALL)
     for ea, target, dist, sig in OFFSETS:
         a1, a2 = edge_pts(P, ea); n = line_normal(a1, a2)
         pts = [np.mean(edge_pts(P, target[4:]), axis=0)] if target.startswith("mid:") else (edge_pts(P, target) if target in E else [P[VI[target]]])
@@ -184,7 +195,8 @@ def offset_polygon(P, room):
     """Outer boundary of a room's walls: each face pushed outward by its wall thickness, mitred."""
     names = ROOMS[room]
     pts = [P[VI[v]] for v in names]
-    sgn = 1 if area(np.array(pts)) > 0 and np.cross(pts[1] - pts[0], pts[2] - pts[1]) > 0 else -1
+    x, y = np.array(pts).T
+    sgn = 1 if np.dot(x, np.roll(y, -1)) - np.dot(y, np.roll(x, -1)) > 0 else -1
     lines = []
     for i in range(len(names)):
         a, b = pts[i], pts[(i + 1) % len(names)]
@@ -241,7 +253,7 @@ if __name__ == "__main__":
         if L: print(f"  {name:6} {1000 * (out['edges'][name]['length'] - L):+6.0f}")
     for ea, target, dist, sig in OFFSETS:
         a1, a2 = edge_pts(P, ea); n = line_normal(a1, a2)
-        q = np.mean(edge_pts(P, target[4:]), axis=0) if target.startswith("mid:") else edge_pts(P, target)[0]
+        q = np.mean(edge_pts(P, target[4:]), axis=0) if target.startswith("mid:") else (edge_pts(P, target)[0] if target in E else P[VI[target]])
         print(f"  {ea}->{target}: {1000 * (abs(n @ (q - a1)) - dist):+6.0f}")
     print("\nlidar residuals (mm, per endpoint):")
     R = sc * np.array([[np.cos(phi), -np.sin(phi)], [np.sin(phi), np.cos(phi)]])

@@ -32,13 +32,13 @@ def edge_room(name):
         if e["from"] in names and e["to"] in names: return room
 ROOM_V = {"Living room": ["L_nw", "L_ne", "L_se", "L_sw"], "Office": ["O_nw", "O_ne", "O_se", "O_sw"],
           "Second bedroom": ["S_ne", "S_nw", "S_w", "S_s", "S_se"], "Hall": ["H_ne", "H_nk", "H_w1", "H_w2", "H_sw", "H_cw", "H_cn", "H_se"],
-          "Lobby": ["Y_ne", "Y_se", "Y_sw", "Y_nw"], "Cupboard": ["C_nw", "C_ne", "C_se", "C_sw"], "Bedroom": ["B_nw", "B_ne", "B_se", "B_sw"],
+          "End cupboard": ["Y_ne", "Y_se", "Y_sw", "Y_nw"], "Hall cupboard": ["C_nw", "C_ne", "C_se", "C_sw"], "Bedroom": ["B_nw", "B_ne", "B_se", "B_sw"],
           "Kitchen": ["K_nw", "K_ne", "K_se", "K_sw"], "Bathroom": ["W_nw", "W_ne", "W_se", "W_sw", "W_k", "W_w"]}
 
 # openings: edge, start and end along it from the edge's first vertex, kind
 OPENINGS = [("L_n", 0.45, 3.07, "panel"), ("L_w", 4.406 - 1.07, 4.406 - 0.35, "door"), ("O_n", 0.25, 2.09, "win"),
             ("S_n", 2.961 - 2.15, 2.961 - 0.9, "win"), ("B_s", 3.076 - 2.88, 3.076 - 0.2, "win"),
-            ("K_s", 4.134 - 3.013, 4.134 - 1.755, "win"), ("K_s", 4.134 - 1.555, 4.134 - 0.3, "win"), ("W_s", 0.3, 0.83, "win")]
+            ("K_s", 4.134 - 3.013, 4.134 - 1.755, "win"), ("K_s", 4.134 - 1.555, 4.134 - 0.3, "win"), ("W_s", 0.3, 0.83, "win"), ("H_sw", 0.05, 0.95, "door")]
 
 def source(e):
     if e["taped"]: return "tape"
@@ -63,16 +63,20 @@ for ename, s0, s1, kind in OPENINGS:
     dash = ' stroke-dasharray="6 4"' if kind == "door" else ""
     svg.append(f'<line x1="{X(p[0]):.1f}" y1="{Y(p[1]):.1f}" x2="{X(q[0]):.1f}" y2="{Y(q[1]):.1f}" stroke="{col}" stroke-width="{th * S * 0.8:.1f}"{dash}/>')
 svg.append('</g>')
+# front door swing, drawn on the stair side as the 2020 plan has it
+e = E["H_sw"]; a, b = V[e["from"]], V[e["to"]]; u = (b - a) / np.linalg.norm(b - a); n = normal_out(a, b, "Hall")
+hinge = a + u * 0.05 + n * e["thickness"]; tip = hinge + u * 0.9; swung = hinge + n * 0.9
+svg.append(f'<path d="M{X(tip[0]):.1f},{Y(tip[1]):.1f} A{0.9 * S:.1f},{0.9 * S:.1f} 0 0 {1 if np.cross(u, n) < 0 else 0} {X(swung[0]):.1f},{Y(swung[1]):.1f} L{X(hinge[0]):.1f},{Y(hinge[1]):.1f}" fill="none" stroke="var(--ink-3)" stroke-width="1"/>')
 
 # room labels
 svg.append('<g font-family="IBM Plex Sans, system-ui, sans-serif" font-size="13" fill="var(--ink)" text-anchor="middle">')
-label_at = {"Hall": (V["H_ne"] + V["H_se"]) / 2 + np.array([-2.6, 0.05]), "Lobby": (V["Y_ne"] + V["Y_sw"]) / 2, "Cupboard": (V["C_nw"] + V["C_se"]) / 2}
+label_at = {"Hall": (V["H_ne"] + V["H_se"]) / 2 + np.array([-2.6, 0.05]), "End cupboard": (V["Y_ne"] + V["Y_sw"]) / 2, "Hall cupboard": (V["C_nw"] + V["C_se"]) / 2}
 for room, r in ROOMS.items():
     c = label_at.get(room, poly_np(room).mean(0))
     if room == "Bathroom": c = c + np.array([0.3, 0.45])
     if room == "Second bedroom": c = c + np.array([-0.2, 0.2])
-    if room in ("Lobby", "Cupboard"):
-        svg.append(f'<text x="{X(c[0]):.1f}" y="{Y(c[1]) + 4:.1f}" font-size="9" fill="var(--ink-2)">{"lobby" if room == "Lobby" else "cpd"}</text>'); continue
+    if room.endswith("cupboard"):
+        svg.append(f'<text x="{X(c[0]):.1f}" y="{Y(c[1]) + 4:.1f}" font-size="9" fill="var(--ink-2)">cpd</text>'); continue
     plan = f' <tspan fill="var(--ink-3)">(plan {r["plan2020"]})</tspan>' if r["plan2020"] else ""
     svg.append(f'<text x="{X(c[0]):.1f}" y="{Y(c[1]):.1f}">{room}</text><text x="{X(c[0]):.1f}" y="{Y(c[1]) + 15:.1f}" font-size="11" fill="var(--ink-2)">{r["area"]:.1f} m&#178;{plan}</text>')
 svg.append('</g>')
@@ -115,10 +119,11 @@ ov.append(f'</g><polygon points="{pts(D["balcony"])}" fill="none" stroke="var(--
 ov.append(f'<text x="8" y="{H - 8}" font-family="IBM Plex Mono, monospace" font-size="11" fill="var(--ink-3)">lidar map of 2 Aug 2026, 5 cm cells, fitted at scale {D["lidar_scale"]:.3f} and {D["lidar_phi_deg"]:.1f}&#176;; black is what the robot saw, grey is where it could not go</text></svg>')
 
 # tables
-NAMES = {"L": "Living room", "O": "Office", "S": "Second bedroom", "H": "Hall", "Y": "Lobby", "C": "Cupboard", "B": "Bedroom", "K": "Kitchen", "W": "Bathroom"}
+NAMES = {"L": "Living room", "O": "Office", "S": "Second bedroom", "H": "Hall", "Y": "End cupboard", "C": "Hall cupboard", "B": "Bedroom", "K": "Kitchen", "W": "Bathroom"}
 SIDE = {"n": "front", "s": "back", "e": "east", "w": "west", "nw": "angled front", "sw": "angled back", "k": "angled", "sk": "steep", "c": "cupboard side", "s1": "back, west part", "s2": "back, east part", "e_": ""}
 def describe(name):
     r, side = name.split("_")
+    if name == "H_sw": return "Hall", "front door wall"
     return NAMES[r], SIDE.get(side, side)
 DIRN = {"H": "level", "V": "square", "A": "slant", "B": "slant &#8869;", "F": "free"}
 rows = []
@@ -162,7 +167,7 @@ ul{{margin:0;padding-left:20px;color:var(--ink-2);max-width:68ch}}
 <main>
 <div><div class="eyebrow">First floor &#183; solved 16 Sep 2026</div><h1>Floor Plan</h1></div>
 <figure>{"".join(svg)}</figure>
-<div class="key"><span style="--c:var(--wall)">wall, drawn at its thickness</span><span style="--c:var(--glass)">window (dashed: balcony door)</span><span style="--c:var(--panel)">cladding panel</span><span style="--c:var(--balcony)">balcony</span><span style="--c:var(--measured)">red: taped</span><span style="--c:var(--lidar)">blue: from lidar</span><span style="--c:var(--ink-3)">grey: from the 2020 plan only</span></div>
+<div class="key"><span style="--c:var(--wall)">wall, drawn at its thickness</span><span style="--c:var(--glass)">window (dashed: door)</span><span style="--c:var(--panel)">cladding panel</span><span style="--c:var(--balcony)">balcony</span><span style="--c:var(--measured)">red: taped</span><span style="--c:var(--lidar)">blue: from lidar</span><span style="--c:var(--ink-3)">grey: from the 2020 plan only</span></div>
 <p>The plan is solved, not drawn. Every corner is an unknown; every wall is an edge that must be level, square, on the shared slant, or square to it; the two faces of a wall must sit a thickness apart (10 cm inside, 42 cm outside); the taped lengths hold to 1 cm; the robot's lidar walls hold to 10 cm; and where nothing was measured the 2020 plan supplies a length at 12 cm. The solver finds the corners that break these rules least. Each unmeasured length is shown with the uncertainty left after all of that.</p>
 <h2>Over the lidar map</h2>
 <figure>{"".join(ov)}</figure>
