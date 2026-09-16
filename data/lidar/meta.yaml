@@ -1,0 +1,23 @@
+schema: 1
+saved: '2026-08-02T17:46:27'
+bag: bags/mapping/20260802_142539
+clean:
+  ok: true
+  wedge_halfwidth_deg: 5.0
+  peak_rel_threshold: 0.55
+  directions_deg:
+  - 0.2
+  - 14.2
+  - 92.2
+  - 113.8
+  occupied_before: 4479
+  occupied_after: 3251
+  removed: 1464
+  added: 236
+provenance:
+  method: offline lockstep bag replay (task 295 harness @ dabffca)
+  params: committed slam_toolbox_params.yaml + loop_match_minimum_chain_size 10 +
+    coarse_angle_resolution 0.0175 (replay-only)
+  frame: birth-aligned, --frame 0 0 -3.0; walls -0.27 deg off axis
+  loop_drift_m: 0.098
+  replay_run: bag_replay_results/20260802T163259Z

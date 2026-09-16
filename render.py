@@ -1,0 +1,182 @@
+"""Draw out/plan.json as out/plan.html: the solved plan with wall thickness, a lidar overlay,
+and tables of edges, areas and external masonry."""
+import base64, json, os
+import numpy as np
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+OUT = os.path.join(HERE, "out")
+D = json.load(open(os.path.join(OUT, "plan.json")))
+V = {k: np.array(v) for k, v in D["vertices"].items()}
+E = D["edges"]
+ROOMS = D["rooms"]
+CEIL = 2.426
+S = 60
+
+def poly_np(name): return np.array(ROOMS[name]["poly"])
+allpts = np.vstack([np.array(w) for w in D["walls_outer"].values()] + [np.array(D["balcony"])])
+x0, y0 = allpts.min(0) - 0.45
+x1, y1 = allpts.max(0) + 0.45
+W, H = int((x1 - x0) * S), int((y1 - y0) * S)
+X = lambda x: (x - x0) * S
+Y = lambda y: (y - y0) * S
+pts = lambda P: " ".join(f"{X(x):.1f},{Y(y):.1f}" for x, y in P)
+
+def normal_out(a, b, room):
+    d = b - a; n = np.array([-d[1], d[0]]) / np.linalg.norm(d)
+    c = poly_np(room).mean(0)
+    return -n if n @ (c - a) > 0 else n
+
+def edge_room(name):
+    e = E[name]
+    for room, names in ROOM_V.items():
+        if e["from"] in names and e["to"] in names: return room
+ROOM_V = {"Living room": ["L_nw", "L_ne", "L_se", "L_sw"], "Office": ["O_nw", "O_ne", "O_se", "O_sw"],
+          "Second bedroom": ["S_ne", "S_nw", "S_w", "S_s", "S_se"], "Hall": ["H_ne", "H_nk", "H_w1", "H_w2", "H_sw", "H_cw", "H_cn", "H_se"],
+          "Lobby": ["Y_ne", "Y_se", "Y_sw", "Y_nw"], "Cupboard": ["C_nw", "C_ne", "C_se", "C_sw"], "Bedroom": ["B_nw", "B_ne", "B_se", "B_sw"],
+          "Kitchen": ["K_nw", "K_ne", "K_se", "K_sw"], "Bathroom": ["W_nw", "W_ne", "W_se", "W_sw", "W_k", "W_w"]}
+
+# openings: edge, start and end along it from the edge's first vertex, kind
+OPENINGS = [("L_n", 0.45, 3.07, "panel"), ("L_w", 4.406 - 1.07, 4.406 - 0.35, "door"), ("O_n", 0.25, 2.09, "win"),
+            ("S_n", 2.961 - 2.15, 2.961 - 0.9, "win"), ("B_s", 3.076 - 2.88, 3.076 - 0.2, "win"),
+            ("K_s", 4.134 - 3.013, 4.134 - 1.755, "win"), ("K_s", 4.134 - 1.555, 4.134 - 0.3, "win"), ("W_s", 0.3, 0.83, "win")]
+
+def source(e):
+    if e["taped"]: return "tape"
+    return "lidar" if e["sigma"] < 0.08 else "plan"
+
+svg = [f'<svg viewBox="0 0 {W} {H}" role="img" aria-label="Scaled floor plan of the flat, solved from tape, lidar and the 2020 plan">',
+       '<rect width="100%" height="100%" fill="var(--paper)"/>', '<g stroke="var(--grid)" stroke-width="1">']
+for i in range(int(np.floor(x0)), int(np.ceil(x1)) + 1): svg.append(f'<line x1="{X(i):.0f}" y1="0" x2="{X(i):.0f}" y2="{H}"/>')
+for j in range(int(np.floor(y0)), int(np.ceil(y1)) + 1): svg.append(f'<line x1="0" y1="{Y(j):.0f}" x2="{W}" y2="{Y(j):.0f}"/>')
+svg.append('</g>')
+svg.append(f'<polygon points="{pts(D["balcony"])}" fill="var(--balcony)" stroke="var(--ink-3)" stroke-width="1.5" stroke-dasharray="5 4"/>')
+svg.append('<g fill="var(--wall)" stroke="var(--wall)" stroke-width="1">')
+for room, w in D["walls_outer"].items(): svg.append(f'<polygon points="{pts(w)}"/>')
+svg.append('</g><g fill="var(--room)">')
+for room in ROOMS: svg.append(f'<polygon points="{pts(ROOMS[room]["poly"])}"/>')
+svg.append('</g><g fill="none">')
+for ename, s0, s1, kind in OPENINGS:
+    e = E[ename]; a, b = V[e["from"]], V[e["to"]]; u = (b - a) / np.linalg.norm(b - a)
+    n = normal_out(a, b, edge_room(ename)); th = e["thickness"]
+    p, q = a + u * s0 + n * th / 2, a + u * s1 + n * th / 2
+    col = "var(--panel)" if kind == "panel" else "var(--glass)"
+    dash = ' stroke-dasharray="6 4"' if kind == "door" else ""
+    svg.append(f'<line x1="{X(p[0]):.1f}" y1="{Y(p[1]):.1f}" x2="{X(q[0]):.1f}" y2="{Y(q[1]):.1f}" stroke="{col}" stroke-width="{th * S * 0.8:.1f}"{dash}/>')
+svg.append('</g>')
+
+# room labels
+svg.append('<g font-family="IBM Plex Sans, system-ui, sans-serif" font-size="13" fill="var(--ink)" text-anchor="middle">')
+label_at = {"Hall": (V["H_ne"] + V["H_se"]) / 2 + np.array([-2.6, 0.05]), "Lobby": (V["Y_ne"] + V["Y_sw"]) / 2, "Cupboard": (V["C_nw"] + V["C_se"]) / 2}
+for room, r in ROOMS.items():
+    c = label_at.get(room, poly_np(room).mean(0))
+    if room == "Bathroom": c = c + np.array([0.3, 0.45])
+    if room == "Second bedroom": c = c + np.array([-0.2, 0.2])
+    if room in ("Lobby", "Cupboard"):
+        svg.append(f'<text x="{X(c[0]):.1f}" y="{Y(c[1]) + 4:.1f}" font-size="9" fill="var(--ink-2)">{"lobby" if room == "Lobby" else "cpd"}</text>'); continue
+    plan = f' <tspan fill="var(--ink-3)">(plan {r["plan2020"]})</tspan>' if r["plan2020"] else ""
+    svg.append(f'<text x="{X(c[0]):.1f}" y="{Y(c[1]):.1f}">{room}</text><text x="{X(c[0]):.1f}" y="{Y(c[1]) + 15:.1f}" font-size="11" fill="var(--ink-2)">{r["area"]:.1f} m&#178;{plan}</text>')
+svg.append('</g>')
+
+# dimension labels
+DIM = ["L_n", "L_e", "O_n", "S_n", "B_e", "B_s", "K_e", "K_s", "W_s", "H_e", "O_e", "S_w", "S_sw", "S_s", "H_n", "H_w", "H_sw", "H_s1", "H_s2", "W_n", "W_w", "W_k", "W_sk"]
+svg.append('<g font-family="IBM Plex Mono, monospace" font-size="11" font-weight="500" text-anchor="middle">')
+for name in DIM:
+    e = E[name]; a, b = V[e["from"]], V[e["to"]]; room = edge_room(name)
+    n = normal_out(a, b, room); u = (b - a) / np.linalg.norm(b - a)
+    ext = e["thickness"] >= 0.2
+    c = (a + b) / 2 + (n * (e["thickness"] + 0.16) if ext else -n * 0.17)
+    if name == "H_e": c = (a + b) / 2 + np.array([-0.32, 0])
+    if name == "H_s2": c = c + np.array([1.3, 0])
+    if name == "W_k": c = (a + b) / 2 - n * 0.2 + np.array([0.25, 0])
+    if name == "H_sw": c = c + np.array([-0.05, 0.1])
+    ang = np.degrees(np.arctan2(u[1], u[0]))
+    if ang > 90: ang -= 180
+    if ang <= -90: ang += 180
+    src = source(e); col = {"tape": "var(--measured)", "lidar": "var(--lidar)", "plan": "var(--ink-3)"}[src]
+    txt = f"{e['length']:.2f}" + ("" if src == "tape" else f" &#177;{100 * e['sigma']:.0f}")
+    svg.append(f'<text transform="translate({X(c[0]):.1f},{Y(c[1]):.1f}) rotate({ang:.1f})" fill="{col}" dy="4">{txt}</text>')
+# the two taped offsets
+ret = (V["L_nw"] + np.array([0, 1.79 / 2])) + np.array([-0.42 - 0.16, 0])
+svg.append(f'<text transform="translate({X(ret[0]):.1f},{Y(ret[1]):.1f}) rotate(-90)" fill="var(--measured)" dy="4">1.79</text>')
+hl = (V["H_ne"] + V["H_se"]) / 2 + np.array([-5.6, 0.05])
+svg.append(f'<text transform="translate({X(hl[0]):.1f},{Y(hl[1]):.1f})" fill="var(--measured)" dy="4">8.36 to the far wall</text>')
+svg.append('</g>')
+svg.append(f'<text x="8" y="{H - 8}" font-family="IBM Plex Mono, monospace" font-size="11" fill="var(--ink-3)">grid 1 m &#183; ceiling {CEIL:.2f} m &#183; slant {D["alpha_deg"]:.1f}&#176;</text></svg>')
+
+# lidar overlay
+png = base64.b64encode(open(os.path.join(HERE, "data", "lidar", "map_raw.png"), "rb").read()).decode()
+tx, ty = D["lidar_t"]; sc = D["lidar_scale"] * 0.05 * S
+ov = [f'<svg viewBox="0 0 {W} {H}" role="img" aria-label="The solved plan over the robot lidar map">', '<rect width="100%" height="100%" fill="var(--paper)"/>',
+      f'<g transform="translate({X(tx):.1f},{Y(ty):.1f}) rotate({D["lidar_phi_deg"]:.2f}) scale({sc:.3f})" opacity="0.55">',
+      f'<image href="data:image/png;base64,{png}" width="236" height="181" style="image-rendering:pixelated"/></g>',
+      '<g fill="none" stroke="var(--measured)" stroke-width="1.6">']
+for room in ROOMS: ov.append(f'<polygon points="{pts(ROOMS[room]["poly"])}"/>')
+ov.append(f'</g><polygon points="{pts(D["balcony"])}" fill="none" stroke="var(--measured)" stroke-width="1.2" stroke-dasharray="5 4"/>')
+ov.append(f'<text x="8" y="{H - 8}" font-family="IBM Plex Mono, monospace" font-size="11" fill="var(--ink-3)">lidar map of 2 Aug 2026, 5 cm cells, fitted at scale {D["lidar_scale"]:.3f} and {D["lidar_phi_deg"]:.1f}&#176;; black is what the robot saw, grey is where it could not go</text></svg>')
+
+# tables
+NAMES = {"L": "Living room", "O": "Office", "S": "Second bedroom", "H": "Hall", "Y": "Lobby", "C": "Cupboard", "B": "Bedroom", "K": "Kitchen", "W": "Bathroom"}
+SIDE = {"n": "front", "s": "back", "e": "east", "w": "west", "nw": "angled front", "sw": "angled back", "k": "angled", "sk": "steep", "c": "cupboard side", "s1": "back, west part", "s2": "back, east part", "e_": ""}
+def describe(name):
+    r, side = name.split("_")
+    return NAMES[r], SIDE.get(side, side)
+DIRN = {"H": "level", "V": "square", "A": "slant", "B": "slant &#8869;", "F": "free"}
+rows = []
+for name, e in E.items():
+    if name[0] in "YC": continue
+    room, side = describe(name)
+    src = source(e)
+    val = f'{e["length"]:.2f}' if src == "tape" else f'{e["length"]:.2f} &#177; {100 * e["sigma"]:.0f} cm'
+    rows.append(f'<tr class="{src}"><td>{room}</td><td>{side}</td><td>{DIRN[e["dir"]]}</td><td class="n">{e["taped"] if e["taped"] else ""}</td><td class="n">{val}</td><td>{ {"tape": "tape", "lidar": "lidar", "plan": "2020 plan"}[src]}</td></tr>')
+edge_table = "".join(rows)
+area_rows = "".join(f'<tr><td>{room}</td><td class="n">{r["area"]:.2f}</td><td class="n">{r["plan2020"] if r["plan2020"] else ""}</td><td class="n">{(100 * (r["area"] / r["plan2020"] - 1)):+.0f}%</td></tr>' if r["plan2020"] else f'<tr><td>{room}</td><td class="n">{r["area"]:.2f}</td><td></td><td></td></tr>' for room, r in ROOMS.items())
+heated = sum(r["area"] for r in ROOMS.values())
+ext = [("Living room front", E["L_n"]["length"], 6.36), ("Balcony return", 1.79, 1.41), ("Office", E["O_n"]["length"], 2.16), ("Second bedroom", E["S_n"]["length"], 1.47),
+       ("Bedroom", E["B_s"]["length"], 3.66), ("Kitchen", E["K_s"]["length"], 2.59), ("Bathroom", E["W_s"]["length"], 0.51)]
+ext_rows = "".join(f'<tr><td>{n}</td><td class="n">{l:.2f}</td><td class="n">{l * CEIL:.2f}</td><td class="n">{o:.2f}</td><td class="n">{l * CEIL - o:.2f}</td></tr>' for n, l, o in ext)
+tl = sum(l for _, l, _ in ext); to = sum(o for _, _, o in ext)
+todo = [name for name, e in E.items() if source(e) == "plan" and name[0] not in "YC"]
+
+html = f'''<title>Floor Plan</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+:root{{--paper:#faf9f6;--ink:#1f2124;--ink-2:#5a5e66;--ink-3:#8a8d94;--grid:#eceae3;--room:#f3f1ea;--balcony:#e9eef3;--wall:#2b2d31;--glass:#3b82c4;--panel:#e0a800;--measured:#b23b2a;--lidar:#2f6fb0;--rule:#d8d6cf;--rowplan:#f6efe6;color-scheme:light dark}}
+@media (prefers-color-scheme: dark){{:root:not([data-theme="light"]){{--paper:#17181b;--ink:#ecebe6;--ink-2:#a3a39c;--ink-3:#7d8087;--grid:#22242a;--room:#202226;--balcony:#1c2229;--wall:#d5d3cc;--glass:#7fb3ea;--panel:#f2c14e;--measured:#ef8a7a;--lidar:#7fb3ea;--rule:#33353a;--rowplan:#26221d}}}}
+:root[data-theme="dark"]{{--paper:#17181b;--ink:#ecebe6;--ink-2:#a3a39c;--ink-3:#7d8087;--grid:#22242a;--room:#202226;--balcony:#1c2229;--wall:#d5d3cc;--glass:#7fb3ea;--panel:#f2c14e;--measured:#ef8a7a;--lidar:#7fb3ea;--rule:#33353a;--rowplan:#26221d}}
+body{{margin:0;background:var(--paper);color:var(--ink);font-family:"IBM Plex Sans",system-ui,sans-serif;font-size:15px;line-height:1.45;padding-inline:16px;padding-block:12px 40px}}
+main{{max-width:900px;margin:0 auto;display:flex;flex-direction:column;gap:18px}}
+h1{{font-size:22px;font-weight:600;margin:0}} h2{{font-size:16px;font-weight:600;margin:6px 0 0}}
+.eyebrow{{font-family:"IBM Plex Mono",monospace;font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--ink-2)}}
+figure{{margin:0;border:1px solid var(--rule);border-radius:6px;overflow:hidden}}
+svg{{width:100%;height:auto;display:block}}
+.key{{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:13px;color:var(--ink-2)}}
+.key span::before{{content:"";display:inline-block;width:18px;height:6px;margin-right:6px;vertical-align:middle;background:var(--c)}}
+.wrap{{overflow-x:auto}}
+table{{border-collapse:collapse;font-size:14px;font-variant-numeric:tabular-nums}}
+th,td{{text-align:left;padding:4px 12px 4px 0;border-bottom:1px solid var(--rule);white-space:nowrap}}
+th{{font-weight:500;color:var(--ink-2)}} td.n{{text-align:right}}
+tr.plan td{{background:var(--rowplan)}} tr.tape td:nth-child(5){{color:var(--measured);font-weight:500}} tr.lidar td:nth-child(5){{color:var(--lidar)}}
+p{{margin:0;color:var(--ink-2);max-width:68ch}}
+ul{{margin:0;padding-left:20px;color:var(--ink-2);max-width:68ch}}
+</style>
+<main>
+<div><div class="eyebrow">First floor &#183; solved 16 Sep 2026</div><h1>Floor Plan</h1></div>
+<figure>{"".join(svg)}</figure>
+<div class="key"><span style="--c:var(--wall)">wall, drawn at its thickness</span><span style="--c:var(--glass)">window (dashed: balcony door)</span><span style="--c:var(--panel)">cladding panel</span><span style="--c:var(--balcony)">balcony</span><span style="--c:var(--measured)">red: taped</span><span style="--c:var(--lidar)">blue: from lidar</span><span style="--c:var(--ink-3)">grey: from the 2020 plan only</span></div>
+<p>The plan is solved, not drawn. Every corner is an unknown; every wall is an edge that must be level, square, on the shared slant, or square to it; the two faces of a wall must sit a thickness apart (10 cm inside, 42 cm outside); the taped lengths hold to 1 cm; the robot's lidar walls hold to 10 cm; and where nothing was measured the 2020 plan supplies a length at 12 cm. The solver finds the corners that break these rules least. Each unmeasured length is shown with the uncertainty left after all of that.</p>
+<h2>Over the lidar map</h2>
+<figure>{"".join(ov)}</figure>
+<p>The map was scaled by {D["lidar_scale"]:.3f} to match the tape: the robot's odometry runs {100 * (1 - D["lidar_scale"]):.1f}% short. Walls behind furniture (the living room front and back, the office front, the kitchen, the bed) are not used, since the robot saw the furniture, not the wall. Heated floor area {heated:.1f} m&#178;, balcony {D["rooms"].get("Balcony", {}).get("area", 0) or 0:.0f}</p>
+<h2>Rooms</h2>
+<div class="wrap"><table><thead><tr><th>Room</th><th>m&#178;</th><th>2020 plan</th><th></th></tr></thead><tbody>{area_rows}</tbody></table></div>
+<h2>Walls</h2>
+<div class="wrap"><table><thead><tr><th>Room</th><th>Wall</th><th>Direction</th><th>Taped</th><th>Solved</th><th>Held by</th></tr></thead><tbody>{edge_table}</tbody></table></div>
+<h2>External masonry</h2>
+<div class="wrap"><table><thead><tr><th>External wall</th><th>Length m</th><th>Gross m&#178;</th><th>Openings m&#178;</th><th>Masonry m&#178;</th></tr></thead><tbody>{ext_rows}<tr><td><b>Total</b></td><td class="n"><b>{tl:.2f}</b></td><td class="n"><b>{tl * CEIL:.1f}</b></td><td class="n"><b>{to:.1f}</b></td><td class="n"><b>{tl * CEIL - to:.1f}</b></td></tr></tbody></table></div>
+<h2>Still resting on the 2020 plan</h2>
+<p>These walls have no tape and no clean lidar line. One tape length each would pin them:</p>
+<ul>{"".join(f"<li>{describe(n)[0]}, {describe(n)[1]} wall: {E[n]['length']:.2f} m &#177; {100 * E[n]['sigma']:.0f} cm</li>" for n in todo)}</ul>
+</main>'''
+html = html.replace(", balcony 0</p>", "</p>")
+open(os.path.join(OUT, "plan.html"), "w").write(html)
+print(f"wrote out/plan.html  {W}x{H}  heated {heated:.2f} m2  to tape: {todo}")
