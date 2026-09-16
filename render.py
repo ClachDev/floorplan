@@ -39,14 +39,16 @@ ROOM_V = {"Living room": ["L_nw", "L_ne", "L_se", "L_sw"], "Office": ["O_nw", "O
           "End cupboard": ["Y_ne", "Y_se", "Y_sw", "Y_nw"], "Hall cupboard": ["C_nw", "C_ne", "C_se", "C_sw"], "Bedroom": ["B_nw", "B_ne", "B_se", "B_sw"],
           "Kitchen": ["K_nw", "K_ne", "K_se", "K_sw"], "Bathroom": ["W_nw", "W_ne", "W_se", "W_sw", "W_k", "W_w"]}
 
-# openings: edge, the corner measured from, start and end along the edge from that corner, kind, door swing side
+# openings: edge, the corner measured from, start and end along the edge from that corner, kind, door swing side.
+# Door positions come from gaps in the lidar occupancy along each wall; the 2020 plan drew the kitchen and
+# bathroom doors elsewhere.
 OPENINGS = [("L_n", "L_nw", 0.45, 3.07, "panel", None), ("O_n", "O_nw", 0.25, 2.09, "win", None),
             ("S_n", "S_nw", 0.9, 2.15, "win", None), ("B_s", "B_sw", 0.2, 2.88, "win", None),
             ("K_s", "K_sw", 0.3, 1.555, "win", None), ("K_s", "K_sw", 1.755, 3.013, "win", None), ("W_s", "W_sw", 0.3, 0.83, "win", None),
-            ("L_w", "L_nw", 0.35, 1.07, "door", "in"), ("H_sw", "H_w2", 0.05, 0.95, "door", "out"),
-            ("L_s", "L_sw", 0.14, 0.89, "door", "in"), ("O_s", "O_sw", 0.42, 1.17, "door", "in"), ("S_s", "S_se", 0.14, 0.89, "door", "in"),
-            ("K_n", "K_ne", 0.14, 0.89, "door", "in"), ("B_w", "B_nw", 0.18, 0.9, "door", "in"), ("W_n", "W_ne", 0.6, 1.35, "door", "in"),
-            ("L_w", "L_nw", 2.16, 3.42, "door", "in")]
+            ("L_w", "L_nw", 0.35, 1.07, "door", "out"), ("H_sw", "H_w2", 0.05, 0.95, "door", "in"),
+            ("L_s", "L_sw", 0.15, 0.9, "door", "in"), ("O_s", "O_sw", 0.65, 1.4, "door", "in"), ("S_s", "S_se", 0.1, 0.85, "door", "in"),
+            ("K_n", "K_ne", 0.5, 1.25, "door", "in"), ("B_w", "B_nw", 0.15, 0.9, "door", "in"), ("W_n", "W_nw", 0.1, 0.8, "door", "in"),
+            ("L_w", "L_nw", 2.22, 3.48, "double", "in")]
 
 def source(e):
     if e["taped"]: return "tape"
@@ -67,13 +69,16 @@ for ename, corner, s0, s1, kind, swing in OPENINGS:
     e = E[ename]; a = V[corner]; b = V[e["to"] if e["from"] == corner else e["from"]]; u = (b - a) / np.linalg.norm(b - a)
     n = normal_out(a, b, edge_room(ename)); th = e["thickness"]
     p, q = a + u * s0 + n * th / 2, a + u * s1 + n * th / 2
-    if kind == "door":
-        # a gap through the wall, then the leaf and its swing
+    if kind in ("door", "double"):
+        # a gap through the wall, then each leaf and its swing
         svg.append(f'<line x1="{X(p[0]):.1f}" y1="{Y(p[1]):.1f}" x2="{X(q[0]):.1f}" y2="{Y(q[1]):.1f}" stroke="var(--room)" stroke-width="{th * S + 1.5:.1f}"/>')
-        w = s1 - s0; side = -1 if swing == "in" else 1
-        hinge = a + u * s0 + n * th * (0 if swing == "in" else 1); tip = hinge + u * w; swung = hinge + n * side * w
-        sweep = 1 if np.cross(u, n * side) > 0 else 0
-        svg.append(f'<path d="M{X(tip[0]):.1f},{Y(tip[1]):.1f} A{w * S:.1f},{w * S:.1f} 0 0 {sweep} {X(swung[0]):.1f},{Y(swung[1]):.1f} L{X(hinge[0]):.1f},{Y(hinge[1]):.1f}" stroke="var(--ink-3)" stroke-width="1"/>')
+        side = -1 if swing == "in" else 1; face = n * th * (0 if swing == "in" else 1)
+        leaves = [(s0, 1)] if kind == "door" else [(s0, 1), (s1, -1)]
+        w = (s1 - s0) / len(leaves)
+        for s, d in leaves:
+            hinge = a + u * s + face; tip = hinge + u * d * w; swung = hinge + n * side * w
+            sweep = 1 if np.cross(u * d, n * side) > 0 else 0
+            svg.append(f'<path d="M{X(tip[0]):.1f},{Y(tip[1]):.1f} A{w * S:.1f},{w * S:.1f} 0 0 {sweep} {X(swung[0]):.1f},{Y(swung[1]):.1f} L{X(hinge[0]):.1f},{Y(hinge[1]):.1f}" stroke="var(--ink-3)" stroke-width="1"/>')
         continue
     col = "var(--panel)" if kind == "panel" else "var(--glass)"
     svg.append(f'<line x1="{X(p[0]):.1f}" y1="{Y(p[1]):.1f}" x2="{X(q[0]):.1f}" y2="{Y(q[1]):.1f}" stroke="{col}" stroke-width="{th * S * 0.8:.1f}"/>')
@@ -147,6 +152,18 @@ for name, e in E.items():
 edge_table = "".join(rows)
 area_rows = "".join(f'<tr><td>{room}</td><td class="n">{r["area"]:.2f}</td><td class="n">{r["plan2020"] if r["plan2020"] else ""}</td><td class="n">{(100 * (r["area"] / r["plan2020"] - 1)):+.0f}%</td></tr>' if r["plan2020"] else f'<tr><td>{room}</td><td class="n">{r["area"]:.2f}</td><td></td><td></td></tr>' for room, r in ROOMS.items())
 heated = sum(r["area"] for r in ROOMS.values())
+# gross internal area: rooms plus the internal walls between them (overlap of the paired faces times thickness)
+import importlib.util
+spec = importlib.util.spec_from_file_location("solver", os.path.join(HERE, "solver.py")); solver = importlib.util.module_from_spec(spec); spec.loader.exec_module(solver)
+pairs = [(a, b, t) for a, b, t in solver.WALLS if t > 0] + [("O_s", "H_n", solver.T_HALL), ("S_s", "H_n", solver.T_HALL)]
+walls_area = 0
+for ea, eb, th in pairs:
+    a1, a2 = V[E[ea]["from"]], V[E[ea]["to"]]; b1, b2 = V[E[eb]["from"]], V[E[eb]["to"]]
+    u = (a2 - a1) / np.linalg.norm(a2 - a1)
+    ta = sorted([0, (a2 - a1) @ u]); tb = sorted([(b1 - a1) @ u, (b2 - a1) @ u])
+    walls_area += max(0, min(ta[1], tb[1]) - max(ta[0], tb[0])) * th
+gia = heated + walls_area + 0.3
+balcony_area = abs(np.cross(np.array(D["balcony"]), np.roll(np.array(D["balcony"]), -1, axis=0)).sum()) / 2
 ext = [("Living room front", E["L_n"]["length"], 6.36), ("Balcony return", 1.79, 1.41), ("Office", E["O_n"]["length"], 2.16), ("Second bedroom", E["S_n"]["length"], 1.47),
        ("Bedroom", E["B_s"]["length"], 3.66), ("Kitchen", E["K_s"]["length"], 2.59), ("Bathroom", E["W_s"]["length"], 0.51)]
 ext_rows = "".join(f'<tr><td>{n}</td><td class="n">{l:.2f}</td><td class="n">{l * CEIL:.2f}</td><td class="n">{o:.2f}</td><td class="n">{l * CEIL - o:.2f}</td></tr>' for n, l, o in ext)
@@ -183,11 +200,13 @@ ul{{margin:0;padding-left:20px;color:var(--ink-2);max-width:68ch}}
 <main>
 <div><div class="eyebrow">First floor &#183; solved 16 Sep 2026</div><h1>Floor Plan</h1></div>
 <figure>{"".join(svg)}</figure>
-<div class="key"><span style="--c:var(--wall)">wall, drawn at its thickness</span><span style="--c:var(--glass)">window</span><span style="--c:var(--ink-3)">door with its swing, positions from the 2020 plan</span><span style="--c:var(--panel)">cladding panel</span><span style="--c:var(--balcony)">balcony</span><span style="--c:var(--measured)">red: taped</span><span style="--c:var(--lidar)">blue: from lidar</span><span style="--c:var(--ink-3)">grey: from the 2020 plan only</span></div>
+<div class="key"><span style="--c:var(--wall)">wall, drawn at its thickness</span><span style="--c:var(--glass)">window</span><span style="--c:var(--ink-3)">door with its swing, positions from the lidar gaps</span><span style="--c:var(--panel)">cladding panel</span><span style="--c:var(--balcony)">balcony</span><span style="--c:var(--measured)">red: taped</span><span style="--c:var(--lidar)">blue: from lidar</span><span style="--c:var(--ink-3)">grey: from the 2020 plan only</span></div>
 <p>The plan is solved, not drawn. Every corner is an unknown; every wall is an edge that must be level, square, on the shared slant, or square to it; the two faces of a wall must sit a thickness apart (10 cm inside, 42 cm outside); the taped lengths hold to 1 cm; the robot's lidar walls hold to 10 cm; and where nothing was measured the 2020 plan supplies a length at 12 cm. The solver finds the corners that break these rules least. Each unmeasured length is shown with the uncertainty left after all of that.</p>
 <h2>Over the lidar map</h2>
 <figure>{"".join(ov)}</figure>
-<p>The map was scaled by {D["lidar_scale"]:.3f} to match the tape: the robot's odometry runs {100 * (1 - D["lidar_scale"]):.1f}% short. Walls behind furniture (the living room front and back, the office front, the kitchen, the bed) are not used, since the robot saw the furniture, not the wall. Heated floor area {heated:.1f} m&#178;, balcony {D["rooms"].get("Balcony", {}).get("area", 0) or 0:.0f}</p>
+<p>The map was scaled by {D["lidar_scale"]:.3f} to match the tape: the robot's odometry runs {100 * (1 - D["lidar_scale"]):.1f}% short. Walls behind furniture (the living room front and back, the office front, the kitchen, the bed) are not used, since the robot saw the furniture, not the wall. </p>
+<h2>Floor area</h2>
+<p>Rooms, hall and cupboards add up to {heated:.1f} m&#178;. With the internal walls between them, about {walls_area + 0.3:.1f} m&#178;, the gross internal area is {gia:.1f} m&#178;. The 2020 home report states 86 m&#178; internal and 95 m&#178; external, yet its own room areas sum to 73.8 m&#178;, the same as here. The 86 is reached only by adding the {balcony_area:.1f} m&#178; balcony, which a gross internal area should exclude.</p>
 <h2>Rooms</h2>
 <div class="wrap"><table><thead><tr><th>Room</th><th>m&#178;</th><th>2020 plan</th><th></th></tr></thead><tbody>{area_rows}</tbody></table></div>
 <h2>Walls</h2>
