@@ -21,9 +21,9 @@ import numpy as np
 
 OUT = os.path.join(os.path.dirname(__file__), "out")
 T_INT, T_EXT, T_PARTY, T_STAIR = 0.10, 0.42, 0.20, 0.20
-# living room / bedroom wall: the only thickness that closes the taped depths against the straight rear wall
-# (4.401 + t + 3.881 = 4.401 + 0.10 + 1.008 + 0.10 + 2.888); the lidar also sees this wall as thicker
-T_LB = 0.21
+# the hallway wall, one thickness along its whole length: the lidar sees ~0.25-0.3 between the living room's
+# south face and the hall's north face; to be taped at the living room door reveal
+T_HALL = 0.25
 
 # --- photo pixels (upright 1600 x 1200 rendition of the marked-up plan) -> initial guesses
 PX = {
@@ -44,12 +44,12 @@ def photo_m(p): return np.array([(p[0] - 1450) / SX, (p[1] - 150) / SY])
 # --- edges: name, from, to, direction (H V A B F), taped length, wall thickness on the room's outside
 EDGES = [
     ("L_n", "L_nw", "L_ne", "H", 4.137, T_EXT), ("L_e", "L_ne", "L_se", "V", 4.401, T_PARTY),
-    ("L_s", "L_se", "L_sw", "H", None, T_LB), ("L_w", "L_sw", "L_nw", "V", None, T_INT),
+    ("L_s", "L_se", "L_sw", "H", None, T_HALL), ("L_w", "L_sw", "L_nw", "V", None, T_INT),
     ("O_n", "O_nw", "O_ne", "H", 2.769, T_EXT), ("O_e", "O_ne", "O_se", "V", None, T_INT),
-    ("O_s", "O_se", "O_sw", "H", None, T_INT), ("O_w", "O_sw", "O_nw", "V", None, T_INT),
+    ("O_s", "O_se", "O_sw", "H", None, T_HALL), ("O_w", "O_sw", "O_nw", "V", None, T_INT),
     ("S_n", "S_ne", "S_nw", "A", 2.961, T_EXT), ("S_w", "S_nw", "S_w", "B", None, T_EXT),
-    ("S_sw", "S_w", "S_s", "A", None, T_INT), ("S_s", "S_s", "S_se", "H", None, T_INT), ("S_e", "S_se", "S_ne", "V", None, T_INT),
-    ("H_n", "H_ne", "H_nk", "H", None, T_INT), ("H_nw", "H_nk", "H_w1", "A", None, T_INT),
+    ("S_sw", "S_w", "S_s", "A", None, T_HALL), ("S_s", "S_s", "S_se", "H", None, T_HALL), ("S_e", "S_se", "S_ne", "V", None, T_INT),
+    ("H_n", "H_ne", "H_nk", "H", None, T_HALL), ("H_nw", "H_nk", "H_w1", "A", None, T_HALL),
     ("H_w", "H_w1", "H_w2", "B", None, T_INT), ("H_sw", "H_w2", "H_sw", "A", None, T_STAIR),
     ("H_s1", "H_sw", "H_cw", "H", None, T_INT), ("H_c", "H_cw", "H_cn", "V", None, T_INT),
     ("H_s2", "H_cn", "H_se", "H", None, T_INT), ("H_e", "H_se", "H_ne", "V", None, T_INT),
@@ -57,7 +57,7 @@ EDGES = [
     ("Y_w", "Y_sw", "Y_nw", "B", None, T_STAIR), ("Y_n", "Y_nw", "Y_ne", "A", None, T_STAIR),
     ("C_n", "C_nw", "C_ne", "H", None, 0.0), ("C_e", "C_ne", "C_se", "V", None, T_INT),
     ("C_s", "C_se", "C_sw", "H", None, T_INT), ("C_w", "C_sw", "C_nw", "V", None, T_INT),
-    ("B_n", "B_nw", "B_ne", "H", None, T_LB), ("B_e", "B_ne", "B_se", "V", 3.881, T_PARTY),
+    ("B_n", "B_nw", "B_ne", "H", None, T_HALL), ("B_e", "B_ne", "B_se", "V", 3.881, T_PARTY),
     ("B_s", "B_se", "B_sw", "H", 3.076, T_EXT), ("B_w", "B_sw", "B_nw", "V", None, T_INT),
     ("K_n", "K_nw", "K_ne", "H", None, T_INT), ("K_e", "K_ne", "K_se", "V", 2.888, T_INT),
     ("K_s", "K_se", "K_sw", "H", 4.134, T_EXT), ("K_w", "K_sw", "K_nw", "V", None, T_INT),
@@ -75,8 +75,8 @@ ROOMS = {
 }
 # --- wall pairs: face B is parallel to face A at this distance (0 = same straight wall)
 WALLS = [
-    ("L_w", "O_e", T_INT), ("L_s", "B_n", T_LB), ("L_s", "H_n", T_INT), ("L_s", "O_s", 0), ("L_s", "S_s", 0),
-    ("O_w", "S_e", T_INT), ("S_sw", "H_nw", T_INT), ("H_nw", "Y_n", 0), ("H_w", "Y_e", T_INT), ("H_sw", "Y_s", 0),
+    ("L_w", "O_e", T_INT), ("L_s", "B_n", T_HALL), ("L_s", "H_n", T_HALL), ("L_s", "O_s", 0), ("L_s", "S_s", 0),
+    ("O_w", "S_e", T_INT), ("S_sw", "H_nw", T_HALL), ("H_nw", "Y_n", 0), ("H_w", "Y_e", T_INT), ("H_sw", "Y_s", 0),
     ("H_s2", "K_n", T_INT), ("H_s2", "C_n", 0), ("H_c", "C_w", T_INT), ("K_w", "C_e", T_INT), ("K_w", "W_e", T_INT),
     ("W_n", "C_s", T_INT), ("W_n", "H_s1", T_INT), ("L_e", "B_e", 0), ("B_s", "K_s", 0), ("B_s", "W_s", 0),
     ("B_w", "H_e", T_INT), ("B_w", "K_e", T_INT),
@@ -118,11 +118,16 @@ def line_normal(a, b):
     d = b - a
     return np.array([-d[1], d[0]]) / np.linalg.norm(d)
 
+def orientation(P, room):
+    x, y = np.array([P[VI[v]] for v in ROOMS[room]]).T
+    return 1 if np.dot(x, np.roll(y, -1)) - np.dot(y, np.roll(x, -1)) > 0 else -1
+
 def normal_out(P, name):
-    """Unit normal of an edge pointing out of its room."""
-    a, b = edge_pts(P, name); n = line_normal(a, b)
-    c = np.mean([P[VI[v]] for v in ROOMS[EDGE_ROOM[name]]], axis=0)
-    return -n if n @ (c - a) > 0 else n
+    """Unit normal of an edge pointing out of its room, from the room polygon's orientation."""
+    _, va, vb, *_ = E[name]; room = EDGE_ROOM[name]; names = ROOMS[room]
+    forward = names[(names.index(va) + 1) % len(names)] == vb
+    a, b = (P[VI[va]], P[VI[vb]]) if forward else (P[VI[vb]], P[VI[va]])
+    return -orientation(P, room) * line_normal(a, b)
 
 def residuals(p):
     P, al, phi, t, sc = unpack(p)
@@ -195,8 +200,7 @@ def offset_polygon(P, room):
     """Outer boundary of a room's walls: each face pushed outward by its wall thickness, mitred."""
     names = ROOMS[room]
     pts = [P[VI[v]] for v in names]
-    x, y = np.array(pts).T
-    sgn = 1 if np.dot(x, np.roll(y, -1)) - np.dot(y, np.roll(x, -1)) > 0 else -1
+    sgn = orientation(P, room)
     lines = []
     for i in range(len(names)):
         a, b = pts[i], pts[(i + 1) % len(names)]
@@ -249,12 +253,16 @@ if __name__ == "__main__":
         flag = "" if s < 0.03 else ("  <- photo only" if s > 0.08 else "  <- lidar")
         print(f"{name:6} {d:3} {L if L else '':>7} {ln:7.3f} {s:6.3f} {PRIOR[name]:6.2f}{flag}")
     print("\ntape residuals (solved - taped, mm):")
+    out["tape_residuals"] = {}
     for name, a, b, d, L, th in EDGES:
-        if L: print(f"  {name:6} {1000 * (out['edges'][name]['length'] - L):+6.0f}")
+        if L:
+            out["tape_residuals"][name] = out["edges"][name]["length"] - L
+            print(f"  {name:6} {1000 * out['tape_residuals'][name]:+6.0f}")
     for ea, target, dist, sig in OFFSETS:
         a1, a2 = edge_pts(P, ea); n = line_normal(a1, a2)
         q = np.mean(edge_pts(P, target[4:]), axis=0) if target.startswith("mid:") else (edge_pts(P, target)[0] if target in E else P[VI[target]])
-        print(f"  {ea}->{target}: {1000 * (abs(n @ (q - a1)) - dist):+6.0f}")
+        out["tape_residuals"][f"{ea}->{target}"] = abs(n @ (q - a1)) - dist
+        print(f"  {ea}->{target}: {1000 * out['tape_residuals'][f'{ea}->{target}']:+6.0f}")
     print("\nlidar residuals (mm, per endpoint):")
     R = sc * np.array([[np.cos(phi), -np.sin(phi)], [np.sin(phi), np.cos(phi)]])
     for ename, m1, m2 in LIDAR:

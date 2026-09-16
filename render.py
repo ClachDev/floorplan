@@ -22,9 +22,13 @@ Y = lambda y: (y - y0) * S
 pts = lambda P: " ".join(f"{X(x):.1f},{Y(y):.1f}" for x, y in P)
 
 def normal_out(a, b, room):
+    """Outward normal of the room edge a->b, from the room polygon's orientation."""
+    names = ROOM_V[room]; P = poly_np(room)
+    x, y = P.T; sgn = 1 if np.dot(x, np.roll(y, -1)) - np.dot(y, np.roll(x, -1)) > 0 else -1
+    i = next(i for i, v in enumerate(names) if np.allclose(V[v], a))
+    if not np.allclose(V[names[(i + 1) % len(names)]], b): a, b = b, a
     d = b - a; n = np.array([-d[1], d[0]]) / np.linalg.norm(d)
-    c = poly_np(room).mean(0)
-    return -n if n @ (c - a) > 0 else n
+    return -sgn * n
 
 def edge_room(name):
     e = E[name]
@@ -35,10 +39,14 @@ ROOM_V = {"Living room": ["L_nw", "L_ne", "L_se", "L_sw"], "Office": ["O_nw", "O
           "End cupboard": ["Y_ne", "Y_se", "Y_sw", "Y_nw"], "Hall cupboard": ["C_nw", "C_ne", "C_se", "C_sw"], "Bedroom": ["B_nw", "B_ne", "B_se", "B_sw"],
           "Kitchen": ["K_nw", "K_ne", "K_se", "K_sw"], "Bathroom": ["W_nw", "W_ne", "W_se", "W_sw", "W_k", "W_w"]}
 
-# openings: edge, start and end along it from the edge's first vertex, kind
-OPENINGS = [("L_n", 0.45, 3.07, "panel"), ("L_w", 4.406 - 1.07, 4.406 - 0.35, "door"), ("O_n", 0.25, 2.09, "win"),
-            ("S_n", 2.961 - 2.15, 2.961 - 0.9, "win"), ("B_s", 3.076 - 2.88, 3.076 - 0.2, "win"),
-            ("K_s", 4.134 - 3.013, 4.134 - 1.755, "win"), ("K_s", 4.134 - 1.555, 4.134 - 0.3, "win"), ("W_s", 0.3, 0.83, "win"), ("H_sw", 0.05, 0.95, "door")]
+# openings: edge, the corner measured from, start and end along the edge from that corner, kind, door swing side
+OPENINGS = [("L_n", "L_nw", 0.45, 3.07, "panel", None), ("O_n", "O_nw", 0.25, 2.09, "win", None),
+            ("S_n", "S_nw", 0.9, 2.15, "win", None), ("B_s", "B_sw", 0.2, 2.88, "win", None),
+            ("K_s", "K_sw", 0.3, 1.555, "win", None), ("K_s", "K_sw", 1.755, 3.013, "win", None), ("W_s", "W_sw", 0.3, 0.83, "win", None),
+            ("L_w", "L_nw", 0.35, 1.07, "door", "in"), ("H_sw", "H_w2", 0.05, 0.95, "door", "out"),
+            ("L_s", "L_sw", 0.14, 0.89, "door", "in"), ("O_s", "O_sw", 0.42, 1.17, "door", "in"), ("S_s", "S_se", 0.14, 0.89, "door", "in"),
+            ("K_n", "K_ne", 0.14, 0.89, "door", "in"), ("B_w", "B_nw", 0.18, 0.9, "door", "in"), ("W_n", "W_ne", 0.6, 1.35, "door", "in"),
+            ("L_w", "L_nw", 2.16, 3.42, "door", "in")]
 
 def source(e):
     if e["taped"]: return "tape"
@@ -55,18 +63,21 @@ for room, w in D["walls_outer"].items(): svg.append(f'<polygon points="{pts(w)}"
 svg.append('</g><g fill="var(--room)">')
 for room in ROOMS: svg.append(f'<polygon points="{pts(ROOMS[room]["poly"])}"/>')
 svg.append('</g><g fill="none">')
-for ename, s0, s1, kind in OPENINGS:
-    e = E[ename]; a, b = V[e["from"]], V[e["to"]]; u = (b - a) / np.linalg.norm(b - a)
+for ename, corner, s0, s1, kind, swing in OPENINGS:
+    e = E[ename]; a = V[corner]; b = V[e["to"] if e["from"] == corner else e["from"]]; u = (b - a) / np.linalg.norm(b - a)
     n = normal_out(a, b, edge_room(ename)); th = e["thickness"]
     p, q = a + u * s0 + n * th / 2, a + u * s1 + n * th / 2
+    if kind == "door":
+        # a gap through the wall, then the leaf and its swing
+        svg.append(f'<line x1="{X(p[0]):.1f}" y1="{Y(p[1]):.1f}" x2="{X(q[0]):.1f}" y2="{Y(q[1]):.1f}" stroke="var(--room)" stroke-width="{th * S + 1.5:.1f}"/>')
+        w = s1 - s0; side = -1 if swing == "in" else 1
+        hinge = a + u * s0 + n * th * (0 if swing == "in" else 1); tip = hinge + u * w; swung = hinge + n * side * w
+        sweep = 1 if np.cross(u, n * side) > 0 else 0
+        svg.append(f'<path d="M{X(tip[0]):.1f},{Y(tip[1]):.1f} A{w * S:.1f},{w * S:.1f} 0 0 {sweep} {X(swung[0]):.1f},{Y(swung[1]):.1f} L{X(hinge[0]):.1f},{Y(hinge[1]):.1f}" stroke="var(--ink-3)" stroke-width="1"/>')
+        continue
     col = "var(--panel)" if kind == "panel" else "var(--glass)"
-    dash = ' stroke-dasharray="6 4"' if kind == "door" else ""
-    svg.append(f'<line x1="{X(p[0]):.1f}" y1="{Y(p[1]):.1f}" x2="{X(q[0]):.1f}" y2="{Y(q[1]):.1f}" stroke="{col}" stroke-width="{th * S * 0.8:.1f}"{dash}/>')
+    svg.append(f'<line x1="{X(p[0]):.1f}" y1="{Y(p[1]):.1f}" x2="{X(q[0]):.1f}" y2="{Y(q[1]):.1f}" stroke="{col}" stroke-width="{th * S * 0.8:.1f}"/>')
 svg.append('</g>')
-# front door swing, drawn on the stair side as the 2020 plan has it
-e = E["H_sw"]; a, b = V[e["from"]], V[e["to"]]; u = (b - a) / np.linalg.norm(b - a); n = normal_out(a, b, "Hall")
-hinge = a + u * 0.05 + n * e["thickness"]; tip = hinge + u * 0.9; swung = hinge + n * 0.9
-svg.append(f'<path d="M{X(tip[0]):.1f},{Y(tip[1]):.1f} A{0.9 * S:.1f},{0.9 * S:.1f} 0 0 {1 if np.cross(u, n) < 0 else 0} {X(swung[0]):.1f},{Y(swung[1]):.1f} L{X(hinge[0]):.1f},{Y(hinge[1]):.1f}" fill="none" stroke="var(--ink-3)" stroke-width="1"/>')
 
 # room labels
 svg.append('<g font-family="IBM Plex Sans, system-ui, sans-serif" font-size="13" fill="var(--ink)" text-anchor="middle">')
@@ -141,6 +152,11 @@ ext = [("Living room front", E["L_n"]["length"], 6.36), ("Balcony return", 1.79,
 ext_rows = "".join(f'<tr><td>{n}</td><td class="n">{l:.2f}</td><td class="n">{l * CEIL:.2f}</td><td class="n">{o:.2f}</td><td class="n">{l * CEIL - o:.2f}</td></tr>' for n, l, o in ext)
 tl = sum(l for _, l, _ in ext); to = sum(o for _, _, o in ext)
 todo = [name for name, e in E.items() if source(e) == "plan" and name[0] not in "YC"]
+big = {k: v for k, v in D["tape_residuals"].items() if abs(v) > 0.015}
+RES_NAME = {"B_e": "bedroom depth", "K_e": "kitchen depth", "L_e": "living room depth", "H_n->H_s2": "hall width", "H_e->H_w2": "hall length", "L_n->O_n": "balcony return"}
+conflicts = ("With one thickness along the hallway wall and a straight rear wall, the taped depths cannot all hold: the solver moves " +
+             ", ".join(f"the {RES_NAME.get(k, k)} by {100 * v:+.1f} cm" for k, v in big.items()) +
+             ". Bedroom depth against hall width plus kitchen depth leaves 11 cm for the hall/kitchen wall to absorb. The lidar map puts the bedroom nearer 4.0 m deep than the taped 3.88.") if big else "Every taped length holds within 1.5 cm."
 
 html = f'''<title>Floor Plan</title>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
@@ -167,7 +183,7 @@ ul{{margin:0;padding-left:20px;color:var(--ink-2);max-width:68ch}}
 <main>
 <div><div class="eyebrow">First floor &#183; solved 16 Sep 2026</div><h1>Floor Plan</h1></div>
 <figure>{"".join(svg)}</figure>
-<div class="key"><span style="--c:var(--wall)">wall, drawn at its thickness</span><span style="--c:var(--glass)">window (dashed: door)</span><span style="--c:var(--panel)">cladding panel</span><span style="--c:var(--balcony)">balcony</span><span style="--c:var(--measured)">red: taped</span><span style="--c:var(--lidar)">blue: from lidar</span><span style="--c:var(--ink-3)">grey: from the 2020 plan only</span></div>
+<div class="key"><span style="--c:var(--wall)">wall, drawn at its thickness</span><span style="--c:var(--glass)">window</span><span style="--c:var(--ink-3)">door with its swing, positions from the 2020 plan</span><span style="--c:var(--panel)">cladding panel</span><span style="--c:var(--balcony)">balcony</span><span style="--c:var(--measured)">red: taped</span><span style="--c:var(--lidar)">blue: from lidar</span><span style="--c:var(--ink-3)">grey: from the 2020 plan only</span></div>
 <p>The plan is solved, not drawn. Every corner is an unknown; every wall is an edge that must be level, square, on the shared slant, or square to it; the two faces of a wall must sit a thickness apart (10 cm inside, 42 cm outside); the taped lengths hold to 1 cm; the robot's lidar walls hold to 10 cm; and where nothing was measured the 2020 plan supplies a length at 12 cm. The solver finds the corners that break these rules least. Each unmeasured length is shown with the uncertainty left after all of that.</p>
 <h2>Over the lidar map</h2>
 <figure>{"".join(ov)}</figure>
@@ -178,6 +194,8 @@ ul{{margin:0;padding-left:20px;color:var(--ink-2);max-width:68ch}}
 <div class="wrap"><table><thead><tr><th>Room</th><th>Wall</th><th>Direction</th><th>Taped</th><th>Solved</th><th>Held by</th></tr></thead><tbody>{edge_table}</tbody></table></div>
 <h2>External masonry</h2>
 <div class="wrap"><table><thead><tr><th>External wall</th><th>Length m</th><th>Gross m&#178;</th><th>Openings m&#178;</th><th>Masonry m&#178;</th></tr></thead><tbody>{ext_rows}<tr><td><b>Total</b></td><td class="n"><b>{tl:.2f}</b></td><td class="n"><b>{tl * CEIL:.1f}</b></td><td class="n"><b>{to:.1f}</b></td><td class="n"><b>{tl * CEIL - to:.1f}</b></td></tr></tbody></table></div>
+<h2>Tape that does not close</h2>
+<p>{conflicts}</p>
 <h2>Still resting on the 2020 plan</h2>
 <p>These walls have no tape and no clean lidar line. One tape length each would pin them:</p>
 <ul>{"".join(f"<li>{describe(n)[0]}, {describe(n)[1]} wall: {E[n]['length']:.2f} m &#177; {100 * E[n]['sigma']:.0f} cm</li>" for n in todo)}</ul>
