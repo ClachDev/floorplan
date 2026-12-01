@@ -81,6 +81,8 @@ pub fn direction(m: &Measurements, face: &str) -> &'static str {
 }
 
 /// Outer boundary of a room's walls: each face pushed outwards by its wall thickness, mitred.
+/// Where two neighbouring faces run straight on (within 0.06 degrees) at different thicknesses,
+/// the boundary steps from one offset line to the other.
 pub fn offset_polygon(m: &Measurements, sol: &Solution, room: &Room) -> Vec<P> {
     let pts: Vec<P> = room
         .corners
@@ -112,6 +114,12 @@ pub fn offset_polygon(m: &Measurements, sol: &Solution, room: &Room) -> Vec<P> {
         let (d1, d2) = (sub(a2, a1), sub(b2, b1));
         let den = d1[0] * d2[1] - d1[1] * d2[0];
         if den.abs() < 1e-9 {
+            out.push(b1);
+            continue;
+        }
+        let along = d1[0] * d2[0] + d1[1] * d2[1];
+        if along > 0.0 && den.abs() < 1e-3 * d1[0].hypot(d1[1]) * d2[0].hypot(d2[1]) {
+            out.push(a2);
             out.push(b1);
             continue;
         }
