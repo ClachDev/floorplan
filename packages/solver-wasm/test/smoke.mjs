@@ -7,7 +7,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { performance } from "node:perf_hooks";
 
-import { initSync, solve } from "../pkg/floorplan_solver.js";
+import { check, initSync, solve } from "../pkg/floorplan_solver.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, "../../..");
@@ -70,6 +70,20 @@ if (errors.length) {
 }
 if (t.median > BUDGET_MS) {
   console.log(`solve takes ${t.median.toFixed(1)} ms, over the ${BUDGET_MS} ms budget`);
+  failed = true;
+}
+
+maxDiff = 0;
+const checkErrors = [];
+const report = JSON.parse(check(measurements));
+compare(JSON.parse(native("check")), report, "check", checkErrors);
+const tc = time(() => check(measurements), 10);
+console.log(
+  `check: ${checkErrors.length} differences over ${TOL}, largest ${maxDiff.toExponential(1)}; ` +
+    `${report.counts.failing} failing, ${report.readings.length} readings; median ${tc.median.toFixed(2)} ms`,
+);
+if (checkErrors.length) {
+  console.log(checkErrors.slice(0, 20).join("\n"));
   failed = true;
 }
 process.exit(failed ? 1 : 0);

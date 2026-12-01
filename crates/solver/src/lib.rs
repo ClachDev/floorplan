@@ -2,13 +2,15 @@
 //!
 //! Reads `measurements.json` (room corners, faces, constraints, taped dimensions, reference
 //! images and maps), solves for every corner and parameter by weighted least squares, and writes
-//! `plan.json`.
+//! `plan.json`. [`check`] reports which readings the survey still needs.
 
+pub mod check;
 pub mod model;
 pub mod plan;
 mod problem;
 mod solve;
 
+pub use check::{check, CheckReport};
 pub use model::Measurements;
 pub use problem::{ResidualOrigin, SolveOptions};
 pub use solve::{solve, solve_with, Grad, Solution};
@@ -41,4 +43,10 @@ pub fn solve_json(measurements: &str) -> Result<String, Error> {
     let m = Measurements::from_json(measurements)?;
     let sol = solve(&m)?;
     Ok(serde_json::to_string_pretty(&plan::plan_json(&m, &sol))?)
+}
+
+/// `measurements.json` text in, the completeness report as JSON text out.
+pub fn check_json(measurements: &str) -> Result<String, Error> {
+    let m = Measurements::from_json(measurements)?;
+    Ok(serde_json::to_string_pretty(&check(&m)?)?)
 }

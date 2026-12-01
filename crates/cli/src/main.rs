@@ -2,7 +2,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
-use floorplan_solver::{plan, Measurements, ResidualOrigin, Solution};
+use floorplan_solver::check::{ItemKind, Reading};
+use floorplan_solver::{plan, CheckReport, Measurements, ResidualOrigin, Solution};
 use serde_json::Value;
 
 #[derive(Parser)]
@@ -23,6 +24,14 @@ enum Command {
         /// Print nothing but errors
         #[arg(long, short)]
         quiet: bool,
+    },
+    /// Report which readings the survey still needs; exits 1 when it is incomplete
+    Check {
+        #[arg(long, default_value = "data/measurements.json")]
+        measurements: PathBuf,
+        /// Print the report as JSON
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -61,6 +70,132 @@ fn run(cmd: Command) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 println!("\nwrote {}", out.display());
             }
             Ok(ExitCode::SUCCESS)
+        }
+        Command::Check { measurements, json } => {
+            let m = read(&measurements)?;
+            let report = floorplan_solver::check(&m)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                print_check(&report);
+            }
+            Ok(if report.complete {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            })
+        }
+    }
+}
+
+fn describe(r: &Reading) -> String {
+    match (r.kind, &r.field) {
+        (ItemKind::FaceLength, _) => format!("tape face {} length", r.target),
+        (ItemKind::Parameter, _) => format!("measure {}", r.target),
+        (ItemKind::OpeningField, Some(f)) => format!("tape {} {f}", r.target),
+        (ItemKind::OpeningField, None) => format!("tape {}", r.target),
+    }
+}
+
+fn print_check(r: &CheckReport) {
+    let c = &r.counts;
+    println!(
+        "survey {}: {} of {} items fail at {} m",
+        if r.complete { "complete" } else { "incomplete" },
+        c.failing,
+        r.items.len(),
+        r.threshold
+    );
+    println!(
+        "measured {}, derived {}, assumed {}, missing {}",
+        c.measured, c.derived, c.assumed, c.missing
+    );
+    if !r.failing.is_empty() {
+        println!("\nfailing:");
+        for it in r.items.iter().filter(|i| !i.passing) {
+            let v = it
+                .value
+                .map(|v| format!("{v:.3}"))
+                .unwrap_or_else(|| "-".into());
+            let s = it
+                .sigma
+                .map(|s| format!("{s:.3}"))
+                .unwrap_or_else(|| "-".into());
+            let class = format!("{:?}", it.class).to_lowercase();
+            let mut extra = String::new();
+            if let Some(p) = &it.param {
+                extra += &format!("  via {p}");
+            }
+            if !it.pushes.is_empty() {
+                extra += &format!("  pushes {}", it.pushes.join(" "));
+            }
+            println!(
+                "  {:34} {:>8} ± {:<8} {} {class}{extra}",
+                it.id, v, s, it.unit
+            );
+        }
+    }
+    if !r.readings.is_empty() {
+        println!("\nnext readings:");
+        for (i, step) in r.readings.iter().enumerate() {
+            println!(
+                "  {:2}. {:34} resolves {}",
+                i + 1,
+                describe(&step.reading),
+                step.reading.resolves.join(" ")
+            );
+            for alt in &step.alternatives {
+                println!(
+                    "      or {:31} resolves {}",
+                    describe(alt),
+                    alt.resolves.join(" ")
+                );
+            }
+        }
+    }
+    if !r.unverified.is_empty() {
+        println!(
+            "\nunverified relations ({}, sourced only from a plan image or the sketch):",
+            r.unverified.len()
+        );
+        for u in &r.unverified {
+            println!(
+                "  {:3} {:16} {:24} {}",
+                u.constraint,
+                u.kind,
+                u.subjects.join(" "),
+                u.source
+            );
+        }
+    }
+    let cand = &r.candidates;
+    if !cand.stored.is_empty() || !cand.near_collinear.is_empty() {
+        println!("\ncandidate constraints:");
+        for s in &cand.stored {
+            println!(
+                "  {:3} {:16} {:24} {}",
+                s.constraint,
+                s.kind,
+                s.subjects.join(" "),
+                s.note.as_deref().unwrap_or("")
+            );
+        }
+        for n in &cand.near_collinear {
+            let t = |t: &Option<String>| t.clone().unwrap_or_else(|| "none".into());
+            println!(
+                "      near-collinear   {} {}  {:.1} mm apart, thickness {} vs {}",
+                n.faces[0],
+                n.faces[1],
+                1000.0 * n.offset,
+                t(&n.thickness[0]),
+                t(&n.thickness[1])
+            );
+        }
+    }
+    if !r.strained.is_empty() {
+        println!("\nstrained (residual at or over 2 sigma, plan-image lengths off):");
+        for s in &r.strained {
+            println!("  {:5.1} sigma  {}", s.sigmas, s.origin);
         }
     }
 }
