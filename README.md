@@ -1,23 +1,99 @@
 # Floor plan
 
-A floor plan of the flat solved from measurements rather than drawn.
+The flat's floor plan, solved from measurements rather than drawn. Every corner is an unknown.
+Tape, a lidar map and the 2020 home-report plan each hold it at their own sigma, and weighted
+least squares finds the corners and wall thicknesses that break them least. Design:
+`~/Projects/floormap/DESIGN.md`.
 
-- `solver.py` holds the model: room corners as unknowns, walls as edges with a
-  direction class (level, square, on the shared slant, or square to it), taped
-  lengths, wall thicknesses between paired faces, lidar wall lines, and lengths
-  scaled off the 2020 home-report plan as weak priors. Levenberg-Marquardt in
-  numpy; prints residuals and the posterior uncertainty of every edge, writes
-  `out/plan.json`.
-- `render.py` draws `out/plan.html`: the plan at wall thickness, an overlay on
-  the lidar map, and tables of walls, areas and external masonry.
-- `lidar_lines.py` fits straight segments to `data/lidar/map_raw.png`; the
-  segments used are listed in `solver.LIDAR`.
-- `data/survey.json` is the tape survey as saved from the phone form.
-- `data/plan_2020_markup.jpg` is the home-report plan marked up with the
-  right angles and the shared slant.
+## Layout
+
+| Path | Holds |
+|---|---|
+| `data/measurements.json` | every solver input |
+| `data/plan_2020_*.jpg`, `data/lidar/` | the reference images the measurements cite |
+| `crates/solver` | the solver library: model, solve, `check()` |
+| `crates/cli` | the `floorplan` binary |
+| `crates/solver-wasm` | WebAssembly bindings: `solve` and `check` |
+| `packages/solver-wasm` | the WebAssembly package, built by the pnpm workspace |
+| `render.py` | draws `out/plan.html` from `out/plan.json` |
+| `lidar_lines.py` | fits straight wall segments to the lidar map |
+| `scripts/survey_coverage.py` | checks that the old phone survey is all in `measurements.json` |
+
+## `data/measurements.json`
+
+Lengths are in metres. The plan frame has x east and y south; `settings.origin.corner` sits at
+(0, 0). Every value names its `source`: `tape`, `site`, `assumed`, `unknown`, or a reference id.
+
+| Key | Holds |
+|---|---|
+| `settings` | `complete_sigma` (the check threshold), the origin corner, default sigmas |
+| `parameters` | values the solver estimates: wall thicknesses, the slant `alpha`, `ceiling`, `door_height`; each with `prior`, `sigma`, `source`, `note` |
+| `sketch` | an initial position per corner; the solver starts from it |
+| `rooms` | name, Home Assistant `area_id`, corners in order |
+| `faces` | inner wall faces: corners, room, thickness parameter, `kind` (what lies beyond) |
+| `constraints` | `horizontal`, `vertical`, `angle`, `parallel_offset`, `collinear`, `point_on_face` |
+| `dimensions` | taped face lengths and face-to-face distances |
+| `openings` | windows and doors: face, corner, offset, width, height, sill, swing |
+| `references` | the 2020 plan (`plan_image`) and the August lidar map (`occupancy_map`) |
+| `outdoor` | the balcony |
+| `unresolved` | survey fields whose meaning is unclear, kept raw |
+
+- A constraint's `basis` sets how it applies:
+  - `observed`: at the default sigma (2 mm direction, 5 mm offset).
+  - `assumed`: at its own `sigma`, with a `note`.
+  - `candidate`: stored, not applied.
+- The solver applies only listed constraints. Faces that share one wall thickness name one
+  parameter.
+- A parameter that a constraint uses is estimated, with a prior residual when it has `prior` and
+  `sigma`. `fixed: true` holds it at the prior; an unused parameter stays at its prior.
+- A plan image supplies the scaled length of every face with both corners picked and no taped
+  length.
+
+## Adding a reading
+
+Add the value with `"source": "tape"`, then run `floorplan check`.
+
+- A face length goes in `dimensions`:
+  `{"kind": "length", "face": "W_n", "value": 1.672, "sigma": 0.01, "source": "tape"}`.
+- A wall thickness taped at a reveal replaces the parameter's prior:
+  `"t_hall": {"prior": 0.262, "sigma": 0.01, "source": "tape"}`.
+- An opening field takes a value: `"offset": {"value": 0.31, "source": "tape"}`.
+
+## Commands
 
 ```
-python3 solver.py && python3 render.py
+cargo install --path crates/cli     # or: cargo run --release -p floorplan-cli --
+floorplan solve                      # writes out/plan.json, prints residuals and parameters
+floorplan check                      # lists failing items and the next readings; exits 1 if incomplete
+floorplan check --json               # the same report as JSON
+python3 render.py                    # draws out/plan.html from out/plan.json
 ```
 
-Needs numpy and ImageMagick's `convert`.
+`floorplan check` solves without the plan image's lengths. It classifies every face length,
+parameter and opening field as measured, derived, assumed or missing at `complete_sigma`. It then
+picks readings greedily, each with up to three alternatives. `render.py` needs numpy;
+`lidar_lines.py` needs ImageMagick's `convert`.
+
+## WebAssembly
+
+`packages/solver-wasm` exports `solve(measurementsJson)` and `check(measurementsJson)`, both
+returning JSON text. Building needs `wasm-pack` (`cargo install wasm-pack`) and pnpm.
+
+```
+pnpm install
+pnpm build      # wasm-pack build --target web into packages/solver-wasm/pkg
+pnpm test       # Node smoke test: wasm output against the native CLI, to 1e-9
+```
+
+In a browser, call `await init()` before `solve`; in Node, `initSync({module: bytes})`.
+
+## Tests
+
+```
+cargo test --release
+cargo run --release --example bench     # solve time
+```
+
+- `tests/parity.rs` pins the original model (`tests/fixtures/parity/`) to the `plan.json` that
+  `solver.py` wrote: vertices and alpha within 1e-6 m, edge sigmas within 1e-4.
+- `tests/check.rs` runs `check()` on a synthetic two-room plan.

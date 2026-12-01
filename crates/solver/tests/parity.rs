@@ -1,5 +1,5 @@
 //! The original model (fixed wall thicknesses, one `L_w` face) against the `plan.json` that
-//! `solver.py` wrote for it.
+//! `solver.py` wrote for it. solver.py is in git history up to b5cefc7.
 
 use floorplan_solver::{plan, solve, Measurements};
 use serde_json::Value;
