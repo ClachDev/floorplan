@@ -13,23 +13,20 @@
       "prior": 0.42,
       "sigma": 0.01,
       "source": "tape",
-      "fixed": true,
       "note": "outside wall, taped at a window reveal (survey global.thickness)"
     },
-    "t_int": {"prior": 0.1, "sigma": 0.02, "source": "assumed", "fixed": true, "note": "stud partition; no reveal taped yet"},
-    "t_party": {"prior": 0.2, "sigma": 0.05, "source": "assumed", "fixed": true, "note": "party wall to the neighbouring flat; cannot be taped"},
+    "t_int": {"prior": 0.1, "sigma": 0.02, "source": "assumed", "note": "stud partition; no reveal taped yet"},
+    "t_party": {"prior": 0.2, "sigma": 0.05, "source": "assumed", "note": "party wall to the neighbouring flat; cannot be taped"},
     "t_stair": {
       "prior": 0.2,
       "sigma": 0.05,
       "source": "assumed",
-      "fixed": true,
       "note": "wall to the common stair; to be taped at the front door reveal"
     },
     "t_hall": {
       "prior": 0.25,
       "sigma": 0.1,
       "source": "mote_2026_08_02",
-      "fixed": true,
       "note": "one thickness along the hallway wall: the lidar sees 0.25-0.30 between the living room's south face and the hall's north face; to be taped at the living room door reveal"
     },
     "alpha": {
@@ -38,7 +35,7 @@
       "source": "home_report_2020",
       "note": "the shared slant of the angled walls, marked on the 2020 plan; solved, no prior"
     },
-    "ceiling": {"prior": 2.426, "sigma": 0.01, "source": "tape", "fixed": true, "note": "survey global.ceiling"},
+    "ceiling": {"prior": 2.426, "sigma": 0.01, "source": "tape", "note": "survey global.ceiling"},
     "door_height": {"source": "unknown", "note": "not yet taped"}
   },
   "sketch": {
