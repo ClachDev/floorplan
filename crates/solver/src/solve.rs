@@ -54,8 +54,8 @@ fn dot(a: &[f64], b: &[f64]) -> f64 {
     a.iter().zip(b).map(|(x, y)| x * y).sum()
 }
 
-/// Levenberg–Marquardt with Marquardt's diagonal scaling. Converges to the optimum to ~1e-10 in
-/// the unknowns.
+/// Levenberg–Marquardt with Marquardt's diagonal scaling, then Gauss–Newton steps to the stationary
+/// point.
 fn levenberg_marquardt(prob: &Problem, mut x: Vec<f64>) -> (Vec<f64>, usize) {
     let n = prob.n;
     let mut r = Vec::new();
@@ -90,6 +90,25 @@ fn levenberg_marquardt(prob: &Problem, mut x: Vec<f64>) -> (Vec<f64>, usize) {
             }
         };
         if !accepted || step_max < 1e-10 || (cost - c2).abs() < 1e-15 * cost.max(1.0) {
+            break;
+        }
+    }
+    // The cost is flat to rounding within ~1e-8 m along loosely held directions, so cost-tested
+    // steps stop short there. Undamped Gauss-Newton steps solve for the stationary point itself,
+    // which makes the result independent of the path (and of libm differences between targets).
+    for _ in 0..8 {
+        prob.eval(&x, &mut r, Some(&mut jac));
+        let (a, g) = normal_equations(&jac, &r, n);
+        let step = solve_spd(a, &-g);
+        let step_max = step.amax();
+        if !step_max.is_finite() || step_max > 1e-4 {
+            break;
+        }
+        for (xi, si) in x.iter_mut().zip(step.iter()) {
+            *xi += si;
+        }
+        iterations += 1;
+        if step_max < 1e-13 {
             break;
         }
     }

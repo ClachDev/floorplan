@@ -1,0 +1,21 @@
+{
+  "name": "@floorplan/solver-wasm",
+  "version": "0.1.0",
+  "description": "The floor plan solver compiled to WebAssembly: solve(measurementsJson) and check(measurementsJson)",
+  "private": true,
+  "type": "module",
+  "main": "./pkg/floorplan_solver.js",
+  "types": "./pkg/floorplan_solver.d.ts",
+  "exports": {
+    ".": {
+      "types": "./pkg/floorplan_solver.d.ts",
+      "default": "./pkg/floorplan_solver.js"
+    },
+    "./floorplan_solver_bg.wasm": "./pkg/floorplan_solver_bg.wasm"
+  },
+  "files": ["pkg"],
+  "scripts": {
+    "build": "wasm-pack build ../../crates/solver-wasm --release --target web --out-dir ../../packages/solver-wasm/pkg --out-name floorplan_solver --no-pack",
+    "test": "node test/smoke.mjs"
+  }
+}
