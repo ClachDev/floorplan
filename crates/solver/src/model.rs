@@ -1,0 +1,595 @@
+//! Types for `data/measurements.json`.
+
+use indexmap::IndexMap;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Measurements {
+    pub units: String,
+    pub settings: Settings,
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    pub provenance: IndexMap<String, Value>,
+    pub parameters: IndexMap<String, Parameter>,
+    pub sketch: IndexMap<String, [f64; 2]>,
+    pub rooms: IndexMap<String, Room>,
+    pub faces: IndexMap<String, Face>,
+    #[serde(default)]
+    pub constraints: Vec<Constraint>,
+    #[serde(default)]
+    pub dimensions: Vec<Dimension>,
+    #[serde(default)]
+    pub openings: Vec<Opening>,
+    #[serde(default)]
+    pub references: IndexMap<String, Reference>,
+    #[serde(default)]
+    pub outdoor: Vec<Outdoor>,
+    #[serde(default)]
+    pub unresolved: IndexMap<String, Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Settings {
+    pub complete_sigma: f64,
+    pub origin: Origin,
+    #[serde(default)]
+    pub sigma: DefaultSigmas,
+}
+
+/// The corner placed at the plan origin, held there at `sigma`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Origin {
+    pub corner: String,
+    #[serde(default = "Origin::default_sigma")]
+    pub sigma: f64,
+}
+
+impl Origin {
+    fn default_sigma() -> f64 {
+        0.001
+    }
+}
+
+/// Sigmas for `observed` constraints and for tape readings that state none.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DefaultSigmas {
+    pub direction: f64,
+    pub offset: f64,
+    pub tape: f64,
+}
+
+impl Default for DefaultSigmas {
+    fn default() -> Self {
+        DefaultSigmas {
+            direction: 0.002,
+            offset: 0.005,
+            tape: 0.01,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Unit {
+    #[default]
+    M,
+    Deg,
+}
+
+/// A named value the solver estimates. `prior`, `sigma` and `initial` are in `unit`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Parameter {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<Unit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prior: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sigma: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial: Option<f64>,
+    pub source: String,
+    /// Held at `prior` instead of estimated.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub fixed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+impl Parameter {
+    pub fn unit(&self) -> Unit {
+        self.unit.unwrap_or_default()
+    }
+
+    /// Factor from the parameter's unit to the solver's (metres, radians).
+    pub fn scale(&self) -> f64 {
+        match self.unit() {
+            Unit::M => 1.0,
+            Unit::Deg => std::f64::consts::PI / 180.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Room {
+    pub name: String,
+    pub area_id: Option<String>,
+    pub corners: Vec<String>,
+}
+
+/// What lies beyond a face.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FaceKind {
+    Exterior,
+    Party,
+    Stair,
+    Interior,
+}
+
+/// An inner wall face of a room, from corner to corner. `thickness` names a parameter; `None` is
+/// an open side with no wall.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Face {
+    pub from: String,
+    pub to: String,
+    pub room: String,
+    pub thickness: Option<String>,
+    pub kind: FaceKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Basis {
+    /// Applied at the default sigma.
+    Observed,
+    /// Applied at the constraint's own sigma.
+    Assumed,
+    /// Stored, not applied.
+    Candidate,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Constraint {
+    #[serde(flatten)]
+    pub relation: Relation,
+    pub basis: Basis,
+    pub source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sigma: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Relation {
+    /// A face, or the line through two corners, runs along plan x.
+    Horizontal {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        face: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        points: Option<[String; 2]>,
+    },
+    /// A face, or the line through two corners, runs along plan y.
+    Vertical {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        face: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        points: Option<[String; 2]>,
+    },
+    /// A face runs at an angle parameter, written `name` or `name+90`.
+    Angle { face: String, param: String },
+    /// Both corners of the second face lie a thickness outside the first face.
+    ParallelOffset {
+        faces: [String; 2],
+        thickness: String,
+    },
+    /// Both corners of the second face lie on the first face's line.
+    Collinear { faces: [String; 2] },
+    /// A corner lies on a face's line, or that line pushed outwards by the `offset` parameter.
+    PointOnFace {
+        point: String,
+        face: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offset: Option<String>,
+    },
+}
+
+impl Relation {
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Relation::Horizontal { .. } => "horizontal",
+            Relation::Vertical { .. } => "vertical",
+            Relation::Angle { .. } => "angle",
+            Relation::ParallelOffset { .. } => "parallel_offset",
+            Relation::Collinear { .. } => "collinear",
+            Relation::PointOnFace { .. } => "point_on_face",
+        }
+    }
+
+    /// Faces and corners the relation names, for reports.
+    pub fn subjects(&self) -> Vec<String> {
+        match self {
+            Relation::Horizontal { face, points } | Relation::Vertical { face, points } => face
+                .iter()
+                .cloned()
+                .chain(points.iter().flat_map(|p| p.iter().cloned()))
+                .collect(),
+            Relation::Angle { face, .. } => vec![face.clone()],
+            Relation::ParallelOffset { faces, .. } | Relation::Collinear { faces } => {
+                faces.to_vec()
+            }
+            Relation::PointOnFace { point, face, .. } => vec![point.clone(), face.clone()],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Dimension {
+    #[serde(flatten)]
+    pub target: DimTarget,
+    pub value: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sigma: Option<f64>,
+    pub source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DimTarget {
+    /// Length of a face, corner to corner.
+    Length { face: String },
+    /// Perpendicular distance from the line of face `from` to the corners of face `to`, or to the
+    /// corner `to`.
+    Distance { from: String, to: String },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OpeningKind {
+    Window,
+    Door,
+    DoubleDoor,
+    Panel,
+    Open,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Opening {
+    pub id: String,
+    pub face: String,
+    /// The corner of `face` that `offset` is measured from.
+    pub from: String,
+    pub kind: OpeningKind,
+    pub offset: Field,
+    pub width: Field,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<Field>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sill: Option<Field>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swing: Option<Tag>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+impl Opening {
+    pub fn fields(&self) -> Vec<(&'static str, &Field)> {
+        let mut out = vec![("offset", &self.offset), ("width", &self.width)];
+        if let Some(h) = &self.height {
+            out.push(("height", h));
+        }
+        if let Some(s) = &self.sill {
+            out.push(("sill", s));
+        }
+        out
+    }
+}
+
+/// A measured opening value: a number with its source, or a pointer to a parameter.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Field {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub param: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sigma: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Tag {
+    pub value: String,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Reference {
+    PlanImage(PlanImage),
+    OccupancyMap(OccupancyMap),
+}
+
+impl Reference {
+    pub fn sigma(&self) -> f64 {
+        match self {
+            Reference::PlanImage(r) => r.sigma,
+            Reference::OccupancyMap(r) => r.sigma,
+        }
+    }
+}
+
+/// A scaled plan drawing with corner pixel picks.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlanImage {
+    pub image: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub markup: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<Value>,
+    pub sigma: f64,
+    pub scale: Vec<ScaleAnchor>,
+    pub origin: ImageOrigin,
+    pub corners: IndexMap<String, [f64; 2]>,
+    #[serde(default)]
+    pub areas: IndexMap<String, f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Axis {
+    X,
+    Y,
+}
+
+/// Pixels per metre along one image axis: the picked span from `from` to `to` is `m` metres.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScaleAnchor {
+    pub axis: Axis,
+    pub from: String,
+    pub to: String,
+    pub m: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// The corner whose pick maps to the plan origin.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImageOrigin {
+    pub corner: String,
+}
+
+/// A robot occupancy map with straight wall segments assigned to faces. The solver fits a
+/// similarity transform from map to plan.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OccupancyMap {
+    pub image: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub yaml: Option<String>,
+    pub resolution: f64,
+    pub sigma: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<Value>,
+    pub initial: MapInitial,
+    #[serde(default)]
+    pub segments: Vec<Segment>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// Initial guess for the map-to-plan transform: rotation, scale, and the map point that lands on
+/// the plan origin.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MapInitial {
+    pub rotation_deg: f64,
+    pub scale: f64,
+    pub origin_at: [f64; 2],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Segment {
+    pub face: String,
+    pub a: [f64; 2],
+    pub b: [f64; 2],
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Outdoor {
+    pub id: String,
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub derived: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+impl Measurements {
+    pub fn from_json(s: &str) -> Result<Self, crate::Error> {
+        let m: Measurements = serde_json::from_str(s)?;
+        m.validate()?;
+        Ok(m)
+    }
+
+    pub fn tape_sigma(&self) -> f64 {
+        self.settings.sigma.tape
+    }
+
+    /// Checks that every id the file uses is defined.
+    pub fn validate(&self) -> Result<(), crate::Error> {
+        let err = |s: String| Err(crate::Error::Model(s));
+        let corner = |c: &str, ctx: &str| -> Result<(), crate::Error> {
+            if self.sketch.contains_key(c) {
+                Ok(())
+            } else {
+                Err(crate::Error::Model(format!(
+                    "{ctx}: corner {c} has no sketch position"
+                )))
+            }
+        };
+        let face = |f: &str, ctx: &str| -> Result<(), crate::Error> {
+            if self.faces.contains_key(f) {
+                Ok(())
+            } else {
+                Err(crate::Error::Model(format!("{ctx}: unknown face {f}")))
+            }
+        };
+        let param = |p: &str, ctx: &str| -> Result<(), crate::Error> {
+            if self.parameters.contains_key(p) {
+                Ok(())
+            } else {
+                Err(crate::Error::Model(format!("{ctx}: unknown parameter {p}")))
+            }
+        };
+        corner(&self.settings.origin.corner, "settings.origin")?;
+        for (id, room) in &self.rooms {
+            if room.corners.len() < 3 {
+                return err(format!("room {id}: fewer than 3 corners"));
+            }
+            for c in &room.corners {
+                corner(c, &format!("room {id}"))?;
+            }
+        }
+        for (id, f) in &self.faces {
+            let Some(room) = self.rooms.get(&f.room) else {
+                return err(format!("face {id}: unknown room {}", f.room));
+            };
+            let n = room.corners.len();
+            let ia = room.corners.iter().position(|c| *c == f.from);
+            let ib = room.corners.iter().position(|c| *c == f.to);
+            match (ia, ib) {
+                (Some(a), Some(b)) if (a + 1) % n == b || (b + 1) % n == a => {}
+                _ => {
+                    return err(format!(
+                        "face {id}: {} and {} are not neighbours in room {}",
+                        f.from, f.to, f.room
+                    ))
+                }
+            }
+            if let Some(t) = &f.thickness {
+                param(t, &format!("face {id}"))?;
+            }
+        }
+        for (i, c) in self.constraints.iter().enumerate() {
+            let ctx = format!("constraint {i} ({})", c.relation.kind());
+            if c.basis == Basis::Assumed && c.sigma.is_none() {
+                return err(format!("{ctx}: an assumed constraint needs a sigma"));
+            }
+            match &c.relation {
+                Relation::Horizontal { face: f, points }
+                | Relation::Vertical { face: f, points } => match (f, points) {
+                    (Some(f), None) => face(f, &ctx)?,
+                    (None, Some([a, b])) => {
+                        corner(a, &ctx)?;
+                        corner(b, &ctx)?;
+                    }
+                    _ => return err(format!("{ctx}: give either face or points")),
+                },
+                Relation::Angle { face: f, param: p } => {
+                    face(f, &ctx)?;
+                    let (name, _) = parse_angle_param(p)
+                        .ok_or_else(|| crate::Error::Model(format!("{ctx}: bad param {p}")))?;
+                    param(name, &ctx)?;
+                }
+                Relation::ParallelOffset { faces, thickness } => {
+                    face(&faces[0], &ctx)?;
+                    face(&faces[1], &ctx)?;
+                    param(thickness, &ctx)?;
+                }
+                Relation::Collinear { faces } => {
+                    face(&faces[0], &ctx)?;
+                    face(&faces[1], &ctx)?;
+                }
+                Relation::PointOnFace {
+                    point,
+                    face: f,
+                    offset,
+                } => {
+                    corner(point, &ctx)?;
+                    face(f, &ctx)?;
+                    if let Some(o) = offset {
+                        param(o, &ctx)?;
+                    }
+                }
+            }
+        }
+        for (i, d) in self.dimensions.iter().enumerate() {
+            let ctx = format!("dimension {i}");
+            match &d.target {
+                DimTarget::Length { face: f } => face(f, &ctx)?,
+                DimTarget::Distance { from, to } => {
+                    face(from, &ctx)?;
+                    if !self.faces.contains_key(to) {
+                        corner(to, &ctx)?;
+                    }
+                }
+            }
+        }
+        for o in &self.openings {
+            let ctx = format!("opening {}", o.id);
+            face(&o.face, &ctx)?;
+            let f = &self.faces[&o.face];
+            if o.from != f.from && o.from != f.to {
+                return err(format!(
+                    "{ctx}: {} is not a corner of face {}",
+                    o.from, o.face
+                ));
+            }
+            for (_, fld) in o.fields() {
+                if let Some(p) = &fld.param {
+                    param(p, &ctx)?;
+                }
+            }
+        }
+        for (id, r) in &self.references {
+            let ctx = format!("reference {id}");
+            match r {
+                Reference::PlanImage(p) => {
+                    for a in &p.scale {
+                        for c in [&a.from, &a.to] {
+                            if !p.corners.contains_key(c) {
+                                return err(format!("{ctx}: scale corner {c} has no pick"));
+                            }
+                        }
+                    }
+                    if !p.corners.contains_key(&p.origin.corner) {
+                        return err(format!("{ctx}: origin corner has no pick"));
+                    }
+                }
+                Reference::OccupancyMap(m) => {
+                    for s in &m.segments {
+                        face(&s.face, &ctx)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Splits an angle reference such as `alpha+90` into the parameter name and an offset in degrees.
+pub fn parse_angle_param(s: &str) -> Option<(&str, f64)> {
+    let s = s.trim();
+    match s.find(['+', '-']) {
+        None => Some((s, 0.0)),
+        Some(i) => {
+            let off: f64 = s[i..].replace(' ', "").parse().ok()?;
+            Some((s[..i].trim(), off))
+        }
+    }
+}

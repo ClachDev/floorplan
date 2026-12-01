@@ -1,15 +1,20 @@
 """Draw out/plan.json as out/plan.html: the solved plan with wall thickness, a lidar overlay,
-and tables of edges, areas and external masonry."""
-import base64, json, os
+and tables of edges, areas and external masonry. Rooms, openings and wall pairs come from
+data/measurements.json; positions and solved parameters from out/plan.json."""
+import base64, json, os, struct
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "out")
 D = json.load(open(os.path.join(OUT, "plan.json")))
+M = json.load(open(os.path.join(HERE, "data", "measurements.json")))
+TH = {k: p["value"] for k, p in D["parameters"].items()}
+PLAN_REF = next(r for r in M["references"].values() if r["kind"] == "plan_image")
+MAP_REF = next(r for r in M["references"].values() if r["kind"] == "occupancy_map")
 V = {k: np.array(v) for k, v in D["vertices"].items()}
 E = D["edges"]
 ROOMS = D["rooms"]
-CEIL = 2.426
+CEIL = TH["ceiling"]
 S = 60
 
 def poly_np(name): return np.array(ROOMS[name]["poly"])
@@ -34,21 +39,12 @@ def edge_room(name):
     e = E[name]
     for room, names in ROOM_V.items():
         if e["from"] in names and e["to"] in names: return room
-ROOM_V = {"Living room": ["L_nw", "L_ne", "L_se", "L_sw"], "Office": ["O_nw", "O_ne", "O_se", "O_sw"],
-          "Second bedroom": ["S_ne", "S_nw", "S_w", "S_s", "S_se"], "Hall": ["H_ne", "H_nk", "H_w1", "H_w2", "H_sw", "H_cw", "H_cn", "H_se"],
-          "End cupboard": ["Y_ne", "Y_se", "Y_sw", "Y_nw"], "Hall cupboard": ["C_nw", "C_ne", "C_se", "C_sw"], "Bedroom": ["B_nw", "B_ne", "B_se", "B_sw"],
-          "Kitchen": ["K_nw", "K_ne", "K_se", "K_sw"], "Bathroom": ["W_nw", "W_ne", "W_se", "W_sw", "W_k", "W_w"]}
+ROOM_V = {r["name"]: r["corners"] for r in M["rooms"].values()}
 
-# openings: edge, the corner measured from, start and end along the edge from that corner, kind, door swing side.
-# Door positions come from gaps in the lidar occupancy along each wall; the 2020 plan drew the kitchen and
-# bathroom doors elsewhere.
-OPENINGS = [("L_n", "L_nw", 0.45, 3.07, "panel", None), ("O_n", "O_nw", 0.25, 2.09, "win", None),
-            ("S_n", "S_nw", 0.9, 2.15, "win", None), ("B_s", "B_sw", 0.2, 2.88, "win", None),
-            ("K_s", "K_sw", 0.3, 1.555, "win", None), ("K_s", "K_sw", 1.755, 3.013, "win", None), ("W_s", "W_sw", 0.3, 0.83, "win", None),
-            ("L_w", "L_nw", 0.35, 1.07, "door", "out"), ("H_sw", "H_w2", 0.05, 0.95, "door", "in"),
-            ("L_s", "L_sw", 0.15, 0.9, "door", "in"), ("O_s", "O_sw", 0.65, 1.4, "door", "in"), ("S_s", "S_se", 0.1, 0.85, "door", "in"),
-            ("K_n", "K_ne", 0.5, 1.25, "door", "in"), ("B_w", "B_nw", 0.15, 0.9, "door", "in"), ("W_n", "W_nw", 0.1, 0.8, "door", "in"),
-            ("L_w", "L_nw", 2.22, 3.48, "double", "in")]
+# openings: edge, the corner measured from, start and end along the edge from that corner, kind, door swing side
+KIND = {"window": "win", "panel": "panel", "door": "door", "double_door": "double", "open": "door"}
+OPENINGS = [(o["face"], o["from"], o["offset"]["value"], o["offset"]["value"] + o["width"]["value"], KIND[o["kind"]],
+             (o.get("swing") or {}).get("value")) for o in M["openings"]]
 
 def source(e):
     if e["taped"]: return "tape"
@@ -116,27 +112,30 @@ for name in DIM:
     txt = f"{e['length']:.2f}" + ("" if src == "tape" else f" &#177;{100 * e['sigma']:.0f}")
     svg.append(f'<text transform="translate({X(c[0]):.1f},{Y(c[1]):.1f}) rotate({ang:.1f})" fill="{col}" dy="4">{txt}</text>')
 # the two taped offsets
-ret = (V["L_nw"] + np.array([0, 1.79 / 2])) + np.array([-0.42 - 0.16, 0])
-svg.append(f'<text transform="translate({X(ret[0]):.1f},{Y(ret[1]):.1f}) rotate(-90)" fill="var(--measured)" dy="4">1.79</text>')
+DIST = {(d["from"], d["to"]): d["value"] for d in M["dimensions"] if d["kind"] == "distance"}
+ret = (V["L_nw"] + np.array([0, DIST[("L_n", "O_n")] / 2])) + np.array([-TH["t_ext"] - 0.16, 0])
+svg.append(f'<text transform="translate({X(ret[0]):.1f},{Y(ret[1]):.1f}) rotate(-90)" fill="var(--measured)" dy="4">{DIST[("L_n", "O_n")]:.2f}</text>')
 hl = (V["H_ne"] + V["H_se"]) / 2 + np.array([-5.6, 0.05])
-svg.append(f'<text transform="translate({X(hl[0]):.1f},{Y(hl[1]):.1f})" fill="var(--measured)" dy="4">8.36 to the far wall</text>')
+svg.append(f'<text transform="translate({X(hl[0]):.1f},{Y(hl[1]):.1f})" fill="var(--measured)" dy="4">{DIST[("H_e", "H_w2")]:.2f} to the far wall</text>')
 svg.append('</g>')
 svg.append(f'<text x="8" y="{H - 8}" font-family="IBM Plex Mono, monospace" font-size="11" fill="var(--ink-3)">grid 1 m &#183; ceiling {CEIL:.2f} m &#183; slant {D["alpha_deg"]:.1f}&#176;</text></svg>')
 
 # lidar overlay
-png = base64.b64encode(open(os.path.join(HERE, "data", "lidar", "map_raw.png"), "rb").read()).decode()
-tx, ty = D["lidar_t"]; sc = D["lidar_scale"] * 0.05 * S
+png_bytes = open(os.path.join(HERE, MAP_REF["image"]), "rb").read()
+png_w, png_h = struct.unpack(">II", png_bytes[16:24])
+png = base64.b64encode(png_bytes).decode()
+tx, ty = D["lidar_t"]; sc = D["lidar_scale"] * MAP_REF["resolution"] * S
 ov = [f'<svg viewBox="0 0 {W} {H}" role="img" aria-label="The solved plan over the robot lidar map">', '<rect width="100%" height="100%" fill="var(--paper)"/>',
       f'<g transform="translate({X(tx):.1f},{Y(ty):.1f}) rotate({D["lidar_phi_deg"]:.2f}) scale({sc:.3f})" opacity="0.55">',
-      f'<image href="data:image/png;base64,{png}" width="236" height="181" style="image-rendering:pixelated"/></g>',
+      f'<image href="data:image/png;base64,{png}" width="{png_w}" height="{png_h}" style="image-rendering:pixelated"/></g>',
       '<g fill="none" stroke="var(--measured)" stroke-width="1.6">']
 for room in ROOMS: ov.append(f'<polygon points="{pts(ROOMS[room]["poly"])}"/>')
 ov.append(f'</g><polygon points="{pts(D["balcony"])}" fill="none" stroke="var(--measured)" stroke-width="1.2" stroke-dasharray="5 4"/>')
-ov.append(f'<text x="8" y="{H - 8}" font-family="IBM Plex Mono, monospace" font-size="11" fill="var(--ink-3)">lidar map of 2 Aug 2026, 5 cm cells, fitted at scale {D["lidar_scale"]:.3f} and {D["lidar_phi_deg"]:.1f}&#176;; black is what the robot saw, grey is where it could not go</text></svg>')
+ov.append(f'<text x="8" y="{H - 8}" font-family="IBM Plex Mono, monospace" font-size="11" fill="var(--ink-3)">lidar map of 2 Aug 2026, {100 * MAP_REF["resolution"]:.0f} cm cells, fitted at scale {D["lidar_scale"]:.3f} and {D["lidar_phi_deg"]:.1f}&#176;; black is what the robot saw, grey is where it could not go</text></svg>')
 
 # tables
 NAMES = {"L": "Living room", "O": "Office", "S": "Second bedroom", "H": "Hall", "Y": "End cupboard", "C": "Hall cupboard", "B": "Bedroom", "K": "Kitchen", "W": "Bathroom"}
-SIDE = {"n": "front", "s": "back", "e": "east", "w": "west", "nw": "angled front", "sw": "angled back", "k": "angled", "sk": "steep", "c": "cupboard side", "s1": "back, west part", "s2": "back, east part", "e_": ""}
+SIDE = {"w1": "west, balcony stretch", "w2": "west, office stretch", "n": "front", "s": "back", "e": "east", "w": "west", "nw": "angled front", "sw": "angled back", "k": "angled", "sk": "steep", "c": "cupboard side", "s1": "back, west part", "s2": "back, east part", "e_": ""}
 def describe(name):
     r, side = name.split("_")
     if name == "H_sw": return "Hall", "front door wall"
@@ -152,10 +151,16 @@ for name, e in E.items():
 edge_table = "".join(rows)
 area_rows = "".join(f'<tr><td>{room}</td><td class="n">{r["area"]:.2f}</td><td class="n">{r["plan2020"] if r["plan2020"] else ""}</td><td class="n">{(100 * (r["area"] / r["plan2020"] - 1)):+.0f}%</td></tr>' if r["plan2020"] else f'<tr><td>{room}</td><td class="n">{r["area"]:.2f}</td><td></td><td></td></tr>' for room, r in ROOMS.items())
 heated = sum(r["area"] for r in ROOMS.values())
-# gross internal area: rooms plus the internal walls between them (overlap of the paired faces times thickness)
-import importlib.util
-spec = importlib.util.spec_from_file_location("solver", os.path.join(HERE, "solver.py")); solver = importlib.util.module_from_spec(spec); spec.loader.exec_module(solver)
-pairs = [(a, b, t) for a, b, t in solver.WALLS if t > 0] + [("O_s", "H_n", solver.T_HALL), ("S_s", "H_n", solver.T_HALL)]
+# gross internal area: rooms plus the internal walls between them (overlap of the paired faces times thickness).
+# A wall pair carries over to every face collinear with either of its faces.
+applied = [c for c in M["constraints"] if c["basis"] != "candidate"]
+line_of = {f: {f} for f in E}
+for c in applied:
+    if c["kind"] == "collinear":
+        merged = line_of[c["faces"][0]] | line_of[c["faces"][1]]
+        for f in merged: line_of[f] = merged
+pairs = sorted({(a2, b2, TH[c["thickness"]]) for c in applied if c["kind"] == "parallel_offset"
+                for a2 in line_of[c["faces"][0]] for b2 in line_of[c["faces"][1]]})
 walls_area = 0
 for ea, eb, th in pairs:
     a1, a2 = V[E[ea]["from"]], V[E[ea]["to"]]; b1, b2 = V[E[eb]["from"]], V[E[eb]["to"]]
@@ -164,8 +169,15 @@ for ea, eb, th in pairs:
     walls_area += max(0, min(ta[1], tb[1]) - max(ta[0], tb[0])) * th
 gia = heated + walls_area + 0.3
 balcony_area = abs(np.cross(np.array(D["balcony"]), np.roll(np.array(D["balcony"]), -1, axis=0)).sum()) / 2
-ext = [("Living room front", E["L_n"]["length"], 6.36), ("Balcony return", 1.79, 1.41), ("Office", E["O_n"]["length"], 2.16), ("Second bedroom", E["S_n"]["length"], 1.47),
-       ("Bedroom", E["B_s"]["length"], 3.66), ("Kitchen", E["K_s"]["length"], 2.59), ("Bathroom", E["W_s"]["length"], 0.51)]
+def opening_area(o):
+    """Glazed or panelled area: a cladding panel runs the full ceiling height."""
+    w = o["width"].get("value") or 0
+    if o["kind"] == "panel": return w * CEIL
+    h = o.get("height") or {}
+    hv = h["value"] if "value" in h else TH.get(h.get("param"))
+    return w * hv if hv else 0
+ext = [(" ".join(describe(n)), e["length"], sum(opening_area(o) for o in M["openings"] if o["face"] == n))
+       for n, e in E.items() if e["kind"] == "exterior"]
 ext_rows = "".join(f'<tr><td>{n}</td><td class="n">{l:.2f}</td><td class="n">{l * CEIL:.2f}</td><td class="n">{o:.2f}</td><td class="n">{l * CEIL - o:.2f}</td></tr>' for n, l, o in ext)
 tl = sum(l for _, l, _ in ext); to = sum(o for _, _, o in ext)
 todo = [name for name, e in E.items() if source(e) == "plan" and name[0] not in "YC"]
@@ -201,12 +213,12 @@ ul{{margin:0;padding-left:20px;color:var(--ink-2);max-width:68ch}}
 <div><div class="eyebrow">First floor &#183; solved 16 Sep 2026</div><h1>Floor Plan</h1></div>
 <figure>{"".join(svg)}</figure>
 <div class="key"><span style="--c:var(--wall)">wall, drawn at its thickness</span><span style="--c:var(--glass)">window</span><span style="--c:var(--ink-3)">door with its swing, positions from the lidar gaps</span><span style="--c:var(--panel)">cladding panel</span><span style="--c:var(--balcony)">balcony</span><span style="--c:var(--measured)">red: taped</span><span style="--c:var(--lidar)">blue: from lidar</span><span style="--c:var(--ink-3)">grey: from the 2020 plan only</span></div>
-<p>The plan is solved, not drawn. Every corner is an unknown; every wall is an edge that must be level, square, on the shared slant, or square to it; the two faces of a wall must sit a thickness apart (10 cm inside, 42 cm outside); the taped lengths hold to 1 cm; the robot's lidar walls hold to 10 cm; and where nothing was measured the 2020 plan supplies a length at 12 cm. The solver finds the corners that break these rules least. Each unmeasured length is shown with the uncertainty left after all of that.</p>
+<p>The plan is solved, not drawn. Every corner is an unknown; every wall is an edge that must be level, square, on the shared slant, or square to it; the two faces of a wall must sit a thickness apart ({100 * TH["t_int"]:.0f} cm inside, {100 * TH["t_ext"]:.0f} cm outside); the taped lengths hold to {100 * M["settings"]["sigma"]["tape"]:.0f} cm; the robot's lidar walls hold to {100 * MAP_REF["sigma"]:.0f} cm; and where nothing was measured the 2020 plan supplies a length at {100 * PLAN_REF["sigma"]:.0f} cm. The solver finds the corners that break these rules least. Each unmeasured length is shown with the uncertainty left after all of that.</p>
 <h2>Over the lidar map</h2>
 <figure>{"".join(ov)}</figure>
 <p>The map was scaled by {D["lidar_scale"]:.3f} to match the tape: the robot's odometry runs {100 * (1 - D["lidar_scale"]):.1f}% short. Walls behind furniture (the living room front and back, the office front, the kitchen, the bed) are not used, since the robot saw the furniture, not the wall. </p>
 <h2>Floor area</h2>
-<p>Rooms, hall and cupboards add up to {heated:.1f} m&#178;. With the internal walls between them, about {walls_area + 0.3:.1f} m&#178;, the gross internal area is {gia:.1f} m&#178;. The 2020 home report states 86 m&#178; internal and 95 m&#178; external, yet its own room areas sum to 73.8 m&#178;, the same as here. The 86 is reached only by adding the {balcony_area:.1f} m&#178; balcony, which a gross internal area should exclude.</p>
+<p>Rooms, hall and cupboards add up to {heated:.1f} m&#178;. With the internal walls between them, about {walls_area + 0.3:.1f} m&#178;, the gross internal area is {gia:.1f} m&#178;. The 2020 home report states {PLAN_REF["stated_area"]["internal"]} m&#178; internal and {PLAN_REF["stated_area"]["external"]} m&#178; external, yet its own room areas sum to {sum(PLAN_REF["areas"].values()):.1f} m&#178;, the same as here. The 86 is reached only by adding the {balcony_area:.1f} m&#178; balcony, which a gross internal area should exclude.</p>
 <h2>Rooms</h2>
 <div class="wrap"><table><thead><tr><th>Room</th><th>m&#178;</th><th>2020 plan</th><th></th></tr></thead><tbody>{area_rows}</tbody></table></div>
 <h2>Walls</h2>
