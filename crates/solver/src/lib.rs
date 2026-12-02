@@ -15,7 +15,7 @@ mod solve;
 pub use check::{check, CheckReport};
 pub use fit::{fit, Fit};
 pub use model::Measurements;
-pub use problem::{ResidualOrigin, SolveOptions};
+pub use problem::{Pin, ResidualOrigin, SolveOptions};
 pub use solve::{solve, solve_with, Grad, Solution};
 
 #[derive(Debug)]
@@ -45,6 +45,18 @@ impl From<serde_json::Error> for Error {
 pub fn solve_json(measurements: &str) -> Result<String, Error> {
     let m = Measurements::from_json(measurements)?;
     let sol = solve(&m)?;
+    Ok(serde_json::to_string_pretty(&plan::plan_json(&m, &sol))?)
+}
+
+/// `measurements.json` text and a JSON array of [`Pin`]s in, `plan.json` text out. The editor
+/// holds a dragged corner at the cursor this way.
+pub fn solve_pinned_json(measurements: &str, pins: &str) -> Result<String, Error> {
+    let m = Measurements::from_json(measurements)?;
+    let opt = SolveOptions {
+        pins: serde_json::from_str(pins)?,
+        ..SolveOptions::default()
+    };
+    let sol = solve_with(&m, &opt)?;
     Ok(serde_json::to_string_pretty(&plan::plan_json(&m, &sol))?)
 }
 

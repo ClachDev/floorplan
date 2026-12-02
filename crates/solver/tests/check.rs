@@ -81,6 +81,18 @@ fn fully_taped_plan_is_complete() {
 }
 
 #[test]
+fn a_constraint_inferred_from_the_sketch_is_unverified() {
+    let mut v = two_rooms();
+    v["sources"]["sketch"] = json!({"kind": "sketch"});
+    let inferred = json!({"kind": "collinear", "faces": ["A_s", "B_s"], "basis": "observed", "source": "sketch"});
+    v["constraints"].as_array_mut().unwrap().push(inferred);
+    let r = check(&measurements(&v)).unwrap();
+    assert_eq!(r.unverified.len(), 1);
+    assert_eq!(r.unverified[0].kind, "collinear");
+    assert_eq!(r.unverified[0].source, "sketch");
+}
+
+#[test]
 fn removing_a_length_fails_and_suggests_it() {
     let mut v = two_rooms();
     v["dimensions"]

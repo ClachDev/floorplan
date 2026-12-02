@@ -64,6 +64,7 @@ pub(crate) fn origin_label(m: &Measurements, o: &ResidualOrigin) -> String {
         }
         ResidualOrigin::Prior(p) => format!("parameter {p}: prior"),
         ResidualOrigin::Sketch(c) => format!("sketch {c}"),
+        ResidualOrigin::Pin(c) => format!("pin {c}"),
     }
 }
 

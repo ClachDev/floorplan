@@ -78,7 +78,7 @@ fn a_plan_image_needs_one_scale_anchor_per_axis() {
             let scale = plan_image(v)["scale"].as_array_mut().unwrap();
             scale.retain(|a| a["axis"] != "y");
         },
-        "needs one Y scale anchor, has 0",
+        "needs one x and one y scale anchor, or one for both axes; has 1 x, 0 y, 0 both",
     );
 }
 
@@ -188,4 +188,51 @@ fn an_angle_parameter_needs_degrees() {
         },
         "angle parameter alpha needs unit deg",
     );
+}
+
+#[test]
+fn one_anchor_between_two_pixels_scales_both_axes() {
+    let mut v: Value = serde_json::from_str(MEASUREMENTS).unwrap();
+    plan_image(&mut v)["scale"] =
+        serde_json::json!([{"axis": "both", "points": [[0.0, 0.0], [300.0, 400.0]], "m": 5.0}]);
+    Measurements::from_json(&v.to_string()).unwrap();
+}
+
+#[test]
+fn a_both_axes_anchor_beside_an_x_anchor_is_rejected() {
+    rejects(
+        |v| {
+            let anchor =
+                serde_json::json!({"axis": "both", "points": [[0.0, 0.0], [3.0, 4.0]], "m": 5.0});
+            plan_image(v)["scale"].as_array_mut().unwrap().push(anchor);
+        },
+        "has 1 x, 1 y, 1 both",
+    );
+}
+
+#[test]
+fn a_scale_anchor_with_corners_and_points_is_rejected() {
+    rejects(
+        |v| plan_image(v)["scale"][0]["points"] = serde_json::json!([[0.0, 0.0], [3.0, 4.0]]),
+        "a scale anchor gives either from and to, or points",
+    );
+}
+
+#[test]
+fn a_scale_anchor_over_no_pixels_is_rejected() {
+    rejects(
+        |v| {
+            plan_image(v)["scale"] =
+                serde_json::json!([{"axis": "both", "points": [[7.0, 7.0], [7.0, 7.0]], "m": 1.0}]);
+        },
+        "a scale anchor spans no pixels",
+    );
+}
+
+#[test]
+fn a_reading_carries_a_date() {
+    let mut v: Value = serde_json::from_str(MEASUREMENTS).unwrap();
+    v["dimensions"][0]["date"] = "2026-12-02T10:00:00Z".into();
+    let m = Measurements::from_json(&v.to_string()).unwrap();
+    assert_eq!(m.dimensions[0].date.as_deref(), Some("2026-12-02T10:00:00Z"));
 }

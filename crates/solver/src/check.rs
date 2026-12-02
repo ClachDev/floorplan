@@ -234,6 +234,7 @@ pub fn check(m: &Measurements) -> Result<CheckReport, Error> {
     let opt = SolveOptions {
         plan_image_lengths: false,
         sketch_sigma: Some(CORNER_PRIOR_SIGMA),
+        pins: Vec::new(),
     };
     let sol = solve_with(&start, &opt)?;
     Ok(report(m, &sol, &full))
