@@ -1,4 +1,5 @@
-// Runs against `vite` serving a copy of the real data/ (see playwright.config.ts). The tests run in
+// Runs against `vite` serving a copy of the example survey with open readings (see
+// playwright.config.ts). Every corner, face and parameter comes from the document. The tests run in
 // order: later ones read what earlier ones saved.
 
 import { execFileSync } from "node:child_process";
@@ -10,7 +11,7 @@ import type { CheckReport, FloorplanEditor, Measurements, PlanImage, PlanJson, V
 
 const repo = resolve(fileURLToPath(new URL(".", import.meta.url)), "../..");
 const root = process.env.FLOORPLAN_E2E_ROOT!;
-const measurementsPath = join(root, "data", "measurements.json");
+const measurementsPath = join(root, "survey", "measurements.json");
 const shots = join(repo, "docs", "screenshots");
 
 test.describe.configure({ mode: "serial" });
@@ -30,6 +31,7 @@ const state = <T>(page: Page, fn: (el: FloorplanEditor) => T) =>
   }, fn.toString()) as Promise<T>;
 
 const plan = (page: Page) => state(page, (el) => el.plan as PlanJson);
+const corners = (page: Page) => state(page, (el) => el.corners as Record<string, Vec2>);
 const doc = (page: Page) => state(page, (el) => el.measurements as Measurements);
 const report = (page: Page) => state(page, (el) => el.report as CheckReport);
 
@@ -70,9 +72,9 @@ async function saved(page: Page): Promise<void> {
 
 /** A clear patch of floor to the right of the plan, after zooming out. */
 async function clearing(page: Page): Promise<Vec2> {
-  const p = await plan(page);
-  const xs = Object.values(p.vertices).map((v) => v[0]);
-  const ys = Object.values(p.vertices).map((v) => v[1]);
+  const c = await corners(page);
+  const xs = Object.values(c).map((v) => v[0]);
+  const ys = Object.values(c).map((v) => v[1]);
   const [cx, cy] = await screen(page, [(Math.min(...xs) + Math.max(...xs)) / 2, (Math.min(...ys) + Math.max(...ys)) / 2]);
   await page.mouse.move(cx, cy);
   await page.mouse.wheel(0, 300);
@@ -101,12 +103,12 @@ test("a free corner stays where it is dropped", async ({ page }) => {
   expect((await doc(page)).constraints.filter((c) => c.source === "sketch")).toHaveLength(0);
 
   const corner = room.corners[1];
-  const before = (await plan(page)).vertices[corner];
+  const before = (await corners(page))[corner];
   const k = (await state(page, (el) => el.view)).k;
   await drag(page, before, 60, 40);
   const dropped: Vec2 = [before[0] + 60 / k, before[1] + 40 / k];
   await expect.poll(async () => (await doc(page)).sketch[corner][0]).toBeCloseTo(dropped[0], 3);
-  const after = (await plan(page)).vertices[corner];
+  const after = (await corners(page))[corner];
   expect(Math.hypot(after[0] - dropped[0], after[1] - dropped[1])).toBeLessThan(0.01);
   await saved(page);
 });
@@ -114,14 +116,20 @@ test("a free corner stays where it is dropped", async ({ page }) => {
 test("a taped corner springs back when dropped", async ({ page }) => {
   await open(page);
   await toggle(page, "No snap", true);
-  const before = (await plan(page)).vertices.L_nw;
+  // A corner of a taped face, away from the floor's origin, which the solve holds regardless.
+  const d = await doc(page);
+  const origins = new Set(Object.values(d.floors).map((f) => f.origin.corner));
+  const taped = d.dimensions.flatMap((x) => (x.kind === "length" ? [d.faces[x.face].from, d.faces[x.face].to] : []));
+  const corner = taped.find((c) => !origins.has(c))!;
+  const sketched = d.sketch[corner][0];
+  const before = (await corners(page))[corner];
   await drag(page, before, 50, 35, async () => {
     // While held, the pin pulls the corner to the cursor.
-    const held = (await plan(page)).vertices.L_nw;
+    const held = (await corners(page))[corner];
     expect(Math.hypot(held[0] - before[0], held[1] - before[1])).toBeGreaterThan(0.3);
   });
-  await expect.poll(async () => (await doc(page)).sketch.L_nw[0]).not.toBeCloseTo(-4.137, 2);
-  const after = (await plan(page)).vertices.L_nw;
+  await expect.poll(async () => (await doc(page)).sketch[corner][0]).not.toBeCloseTo(sketched, 2);
+  const after = (await corners(page))[corner];
   expect(Math.hypot(after[0] - before[0], after[1] - before[1])).toBeLessThan(0.01);
   await saved(page);
 });
@@ -131,12 +139,15 @@ test("a room drawn with angle snap holds its angles and shows the inferred const
   await clearing(page);
   await toggle(page, "No snap", false);
   await toggle(page, "Auto-constrain", true);
-  const alpha = ((await plan(page)).alpha_deg! * Math.PI) / 180;
+  // The survey's first angle parameter, as solved.
+  const [, angle] = Object.entries((await plan(page))!.solve.parameters).find(([, v]) => v.unit === "deg")!;
+  const slant = angle.value!;
+  const theta = (slant * Math.PI) / 180;
   const o: Vec2 = [origin[0] + 2, origin[1] + 3.5];
   const pts: Vec2[] = [
     o,
-    [o[0] + 2 * Math.cos(alpha) + 0.02, o[1] + 2 * Math.sin(alpha) - 0.03],
-    [o[0] + 2 * Math.cos(alpha) + 0.03, o[1] + 2],
+    [o[0] + 2 * Math.cos(theta) + 0.02, o[1] + 2 * Math.sin(theta) - 0.03],
+    [o[0] + 2 * Math.cos(theta) + 0.03, o[1] + 2],
     [o[0], o[1] + 2.02],
     o,
   ];
@@ -152,14 +163,14 @@ test("a room drawn with angle snap holds its angles and shows the inferred const
     ["horizontal", "sketch"],
     ["vertical", "sketch"],
   ]);
-  const p = await plan(page);
+  const p = await corners(page);
   const dir = (f: string) => {
-    const [a, b] = [p.vertices[d.faces[f].from], p.vertices[d.faces[f].to]];
+    const [a, b] = [p[d.faces[f].from], p[d.faces[f].to]];
     return ((((Math.atan2(b[1] - a[1], b[0] - a[0]) * 180) / Math.PI) % 180) + 180) % 180;
   };
   const faces = Object.keys(d.faces).filter((f) => d.faces[f].room === "r2");
   const dirs = faces.map(dir);
-  expect(dirs.some((x) => Math.abs(x - p.alpha_deg!) < 0.01)).toBe(true);
+  expect(dirs.some((x) => Math.abs(x - slant) < 0.01)).toBe(true);
   expect(dirs.filter((x) => Math.abs(x - 90) < 0.01)).toHaveLength(2);
   expect(dirs.filter((x) => Math.min(x, 180 - x) < 0.01)).toHaveLength(1);
   await expect(page.locator('floorplan-editor g.glyph.sketch')).toHaveCount(4);
@@ -206,7 +217,7 @@ test("the reading persists across a reload", async ({ page }) => {
 test("a plan image is added, scaled from two points and a corner picked on it", async ({ page }) => {
   await open(page);
   await page.locator("floorplan-editor [data-tab=references]").click();
-  await page.locator('floorplan-editor input[name="plan-image"]').setInputFiles(join(repo, "data", "lidar", "map_raw.png"));
+  await page.locator('floorplan-editor input[name="plan-image"]').setInputFiles(join(repo, "examples", "tenement-flat", "lidar", "map_raw.png"));
   await expect(page.locator("floorplan-editor g[data-underlay=draft] image")).toHaveCount(1);
   const r = await page.locator("floorplan-editor svg.canvas").boundingBox();
   const at = (fx: number, fy: number): Vec2 => [r!.x + r!.width * fx, r!.y + r!.height * fy];
@@ -215,15 +226,16 @@ test("a plan image is added, scaled from two points and a corner picked on it", 
   const distance = page.locator('floorplan-editor input[name="scale-distance"]');
   await distance.fill("400");
   await distance.press("Enter");
-  await page.locator('floorplan-editor select[name="pick-corner"]').selectOption("L_nw");
+  const corner = Object.values((await doc(page)).rooms)[0].corners[0];
+  await page.locator('floorplan-editor select[name="pick-corner"]').selectOption(corner);
   await page.mouse.click(...at(0.3, 0.4));
   await expect.poll(async () => Object.keys((await doc(page)).references)).toContain("map_raw");
   const ref = (await doc(page)).references.map_raw as PlanImage;
   expect(ref.image).toBe("map_raw.png");
   expect(ref.scale).toHaveLength(1);
   expect(ref.scale[0]).toMatchObject({ axis: "both", m: 4 });
-  expect(ref.origin.corner).toBe("L_nw");
-  expect(Object.keys(ref.corners)).toEqual(["L_nw"]);
+  expect(ref.origin.corner).toBe(corner);
+  expect(Object.keys(ref.corners)).toEqual([corner]);
   await expect(page.locator("floorplan-editor g[data-underlay=map_raw] image")).toHaveCount(1);
   await saved(page);
 });
@@ -233,7 +245,7 @@ test("floorplan check on the saved file reflects the reading", () => {
   expect(saved.dimensions.some((d) => d.kind === "length" && d.face === enteredFace && d.source === "tape")).toBe(true);
   let out: string;
   try {
-    out = execFileSync("cargo", ["run", "--release", "-q", "-p", "floorplan-cli", "--", "check", "--json", "--measurements", measurementsPath], { cwd: repo, encoding: "utf8" });
+    out = execFileSync("cargo", ["run", "--release", "-q", "-p", "floorplan-cli", "--", "check", "--json", measurementsPath], { cwd: repo, encoding: "utf8" });
   } catch (e) {
     out = (e as { stdout: string }).stdout;
   }

@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { addRoom } from "../src/commands.js";
+import { addRoom, setParameter } from "../src/commands.js";
 import { gridLines, gridStep } from "../src/grid.js";
 import { ALL_TARGETS, SNAP_KINDS, inferConstraints, snap, snapAngles, type SnapContext, type SnapResult, type SnapTargets } from "../src/snap.js";
 import type { Vec2 } from "../src/types.js";
-import { real, solved } from "./fixture.js";
+import { EXAMPLES, clearing, direction, example, solved } from "./fixture.js";
 
 const ALPHA = 19.5;
 const rad = (d: number) => (d * Math.PI) / 180;
@@ -21,8 +21,8 @@ function context(over: Partial<SnapContext> = {}): SnapContext {
     angles: [
       { deg: 0, label: "0°" },
       { deg: 90, label: "90°" },
-      { deg: ALPHA, label: "alpha", param: "alpha" },
-      { deg: ALPHA + 90, label: "alpha+90", param: "alpha+90" },
+      { deg: ALPHA, label: "slant", param: "slant" },
+      { deg: ALPHA + 90, label: "slant+90", param: "slant+90" },
     ],
     segments: [{ a: [10, -1], b: [10, 5] }],
     grid: null,
@@ -92,11 +92,11 @@ describe("snap targets", () => {
     const slant: Vec2 = [20 + 2 * Math.cos(rad(ALPHA)), 20 + 2 * Math.sin(rad(ALPHA))];
     const r = snap([slant[0] + 0.03, slant[1] - 0.06], context({ anchor }));
     expect(r.kind).toBe("angle");
-    expect(r.angle?.param).toBe("alpha");
+    expect(r.angle?.param).toBe("slant");
     const dir = (Math.atan2(r.point[1] - anchor[1], r.point[0] - anchor[0]) * 180) / Math.PI;
     expect(dir).toBeCloseTo(ALPHA, 9);
     const perp = snap([20 - 2 * Math.sin(rad(ALPHA)) + 0.05, 20 + 2 * Math.cos(rad(ALPHA))], context({ anchor }));
-    expect(perp.angle?.param).toBe("alpha+90");
+    expect(perp.angle?.param).toBe("slant+90");
   });
 
   it("lands an angle snap on a face it crosses", () => {
@@ -169,8 +169,13 @@ describe("grid", () => {
   });
 });
 
-describe("auto-constrain", () => {
-  const angles = snapAngles(real());
+describe.each(EXAMPLES)("auto-constrain on %s", (name) => {
+  // An angle parameter at a direction no example holds, so every example draws the same room.
+  const SLANT = 33;
+  const base = example(name);
+  const doc = setParameter(base, "slant", { unit: "deg", prior: SLANT, sigma: 0.5, source: Object.keys(base.sources)[0] });
+  const angles = snapAngles(doc);
+  const [x0, y0] = clearing(solved(base), 5);
 
   function draw(points: Vec2[], anchorSnap: boolean): { points: Vec2[]; snaps: (SnapResult | null)[] } {
     const snaps: (SnapResult | null)[] = [null];
@@ -183,34 +188,30 @@ describe("auto-constrain", () => {
     return { points: out, snaps };
   }
 
-  // A quadrilateral far from the plan: an alpha edge, then 90°, then 0° back, closing on 90°.
-  const a = rad(ALPHA);
+  // A quadrilateral clear of the plan: a slanted edge, then 90°, then 0° back, closing on 90°.
+  const a = rad(SLANT);
   const rough: Vec2[] = [
-    [20, 20],
-    [20 + 3 * Math.cos(a) + 0.02, 20 + 3 * Math.sin(a) - 0.04],
-    [20 + 3 * Math.cos(a) + 0.03, 22.5],
-    [20.0, 22.53],
+    [x0, y0],
+    [x0 + 3 * Math.cos(a) + 0.02, y0 + 3 * Math.sin(a) - 0.04],
+    [x0 + 3 * Math.cos(a) + 0.03, y0 + 2.5],
+    [x0, y0 + 2.53],
   ];
 
   it("creates the constraints the snaps imply, and the room holds them when solved", () => {
     const { points, snaps } = draw(rough, true);
     const inferred = inferConstraints(points, snaps, angles);
     expect(inferred).toEqual([
-      { kind: "angle", edge: 0, param: "alpha" },
+      { kind: "angle", edge: 0, param: "slant" },
       { kind: "vertical", edge: 1 },
       { kind: "horizontal", edge: 2 },
       { kind: "vertical", edge: 3 },
     ]);
-    const { doc, faces } = addRoom(real(), { points, inferred });
-    const plan = solved(doc);
-    const dir = (f: string) => {
-      const e = plan.edges[f];
-      const [p, q] = [plan.vertices[e.from], plan.vertices[e.to]];
-      return ((((Math.atan2(q[1] - p[1], q[0] - p[0]) * 180) / Math.PI) % 180) + 180) % 180;
-    };
-    expect(dir(faces[0])).toBeCloseTo(plan.alpha_deg!, 4);
-    expect([dir(faces[1]), dir(faces[2]), dir(faces[3])].map((d) => Math.round(d * 1e4) / 1e4)).toEqual([90, 0, 90]);
-    expect(doc.constraints.filter((c) => c.source === "sketch")).toHaveLength(4);
+    const added = addRoom(doc, { points, inferred });
+    const plan = solved(added.doc);
+    const dir = (f: string) => direction(plan, added.doc, f);
+    expect(dir(added.faces[0])).toBeCloseTo(plan.parameters.slant.value!, 4);
+    expect([dir(added.faces[1]), dir(added.faces[2]), dir(added.faces[3])].map((d) => Math.round(d * 1e4) / 1e4)).toEqual([90, 0, 90]);
+    expect(added.doc.constraints.filter((c) => c.source === "sketch")).toHaveLength(4);
   });
 
   it("creates none with snapping off, and a collinear edge from two points on one face", () => {

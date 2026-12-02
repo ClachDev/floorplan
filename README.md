@@ -232,28 +232,35 @@ cargo run --release --example bench -- examples/tenement-flat/measurements.json 
   areas equal the inner polygons, and openings keep their place along the wall. The flat's named
   junctions and its 14 wall pairs are pinned.
 - `tests/no_names.rs` fails when a source file under a path in its `SCANNED` list (`crates/`,
-  `render.py`) names a corner, face, room, parameter or reference id from any example.
-  `tests/` and fixture directories are exempt.
+  `render.py`, `packages/editor/src/`, `app/`) names a corner, face, room, parameter or reference
+  id from any example. `tests/`, `test/`, fixture and build-output directories are exempt;
+  `app/e2e/` is not.
 - `crates/cli/tests/examples.rs` runs `floorplan solve`, `floorplan check` and `render.py` on every
   example, and checks that `solve` needs a path and writes `plan.json` beside it by default.
 
 ```
 pnpm test                # Vitest: editor commands, snapping, store and dev-server API
-pnpm e2e                 # Playwright against vite, on a temporary copy of data/
+pnpm e2e                 # Playwright against vite, on temporary copies of examples/
 ```
 
 - `packages/editor/test/commands.test.ts` adds, removes and undoes dimensions, constraints,
-  openings, rooms and references on the real survey, solving after each edit.
+  openings, rooms and references on every example, solving after each edit. It takes ids from
+  each document, never by name.
 - `packages/editor/test/snap.test.ts` hits each snap target, the priority order and angle snap at
-  alpha, and checks the constraints a drawing infers with Auto-constrain on and off.
+  a parameter's angle, and checks the constraints a drawing infers with Auto-constrain on and off.
+- `packages/editor/test/maps.test.ts` adds two occupancy maps to each example, each seeing the
+  walls through a different similarity, and checks the solve fits each map its own transform.
 - `app/test/` covers saving: If-Match, 409 on a stale hash, atomic writes, the offline retry and
   the localStorage draft.
-- `app/e2e/editor.spec.ts` drags a free corner and a taped one, draws a room with angle snap,
+- `app/e2e/editor.spec.ts`, on `examples/tenement-flat`, drags a free corner and a taped one, draws
+  a room with angle snap,
   enters a reading from the list, reloads, scales a plan image and picks a corner on it, then runs
   `floorplan check` on the saved file. It writes `docs/screenshots/`. Run
   `npx playwright install chromium` in `app/` once first.
 - `app/e2e/new-survey.spec.ts` opens a path with no file, draws the first room, checks the file it
   creates with `floorplan check`, reloads, and enters a reading on a phone.
+- `app/e2e/maps.spec.ts`, on `examples/three-room`, adds two occupancy maps and checks that each
+  underlay and its segments are drawn through that map's own fitted transform.
 
 ## Licence
 

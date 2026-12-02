@@ -1,4 +1,4 @@
-//! Types for `data/measurements.json`.
+//! Types for a home's `measurements.json`.
 
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};

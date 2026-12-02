@@ -42,7 +42,8 @@ fn pins_arrive_as_json() {
     let pins = r#"[{"corner": "L_nw", "at": [-5.0, 0.5], "sigma": 0.0001}]"#;
     let plan: Value =
         serde_json::from_str(&solve_pinned_json(MEASUREMENTS, pins).unwrap()).unwrap();
-    let p = &plan["vertices"]["L_nw"];
+    // The living room lists L_nw first, so its first solved inner corner is the pinned one.
+    let p = &plan["floors"][0]["rooms"]["living"]["inner"][0];
     assert!((p[0].as_f64().unwrap() + 5.0).abs() < 0.01, "{p}");
     assert!((p[1].as_f64().unwrap() - 0.5).abs() < 0.01, "{p}");
 }
