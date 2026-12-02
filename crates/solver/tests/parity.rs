@@ -23,6 +23,18 @@ fn indoor(v: &Value) -> usize {
         .count()
 }
 
+/// solver.py's direction letter for a face: H, V, F, or A / B for the angle parameter without and
+/// with a 90 degree offset.
+fn letter(face: &Value) -> &'static str {
+    match face["dir"].as_str().unwrap() {
+        "horizontal" => "H",
+        "vertical" => "V",
+        "angle" if face["angle"].as_str().unwrap().ends_with("+90") => "B",
+        "angle" => "A",
+        _ => "F",
+    }
+}
+
 #[test]
 fn matches_solver_py() {
     let m = Measurements::from_json(MEASUREMENTS).unwrap();
@@ -44,7 +56,7 @@ fn matches_solver_py() {
     }
 
     let solved = &got["solve"];
-    let d = (f(&want["alpha_deg"]) - f(&solved["alpha_deg"]))
+    let d = (f(&want["alpha_deg"]) - f(&solved["parameters"]["alpha"]["value"]))
         .abs()
         .to_radians();
     assert!(d < 1e-6, "alpha differs by {d} rad");
@@ -57,7 +69,7 @@ fn matches_solver_py() {
         assert!(d < 1e-4, "edge {id} sigma differs by {d}");
         let d = (f(&e["length"]) - f(&g["length"])).abs();
         assert!(d < 1e-6, "edge {id} length differs by {d}");
-        assert_eq!(e["dir"], g["dir"], "edge {id} direction");
+        assert_eq!(letter(g), e["dir"], "edge {id} direction");
         assert_eq!(e["taped"], g["taped"], "edge {id} taped");
         let d = (f(&e["photo"]) - f(&g["photo"])).abs();
         assert!(d < 1e-9, "edge {id} photo length differs by {d}");
@@ -100,7 +112,7 @@ fn matches_solver_py() {
             "balcony corner {i} moved {d}, not {expect}"
         );
     }
-    let lidar = &solved["lidar"];
+    let lidar = &solved["references"]["mote_2026_08_02"];
     assert!((f(&want["lidar_scale"]) - f(&lidar["scale"])).abs() < 1e-6);
     assert!((f(&want["lidar_phi_deg"]) - f(&lidar["phi_deg"])).abs() < 1e-4);
 }

@@ -479,7 +479,7 @@
   "references": {
     "home_report_2020": {
       "kind": "plan_image",
-      "image": "data/plan_2020_markup.jpg",
+      "image": "plan_2020_markup.jpg",
       "frame": {"width": 1600, "height": 1200, "rotate_deg": 180, "note": "pixel picks are in an upright rendition of the image"},
       "sigma": 0.12,
       "scale": [
@@ -538,8 +538,8 @@
     },
     "mote_2026_08_02": {
       "kind": "occupancy_map",
-      "image": "data/lidar/map_raw.png",
-      "yaml": "data/lidar/map_raw.yaml",
+      "image": "lidar/map_raw.png",
+      "yaml": "lidar/map_raw.yaml",
       "resolution": 0.05,
       "sigma": 0.1,
       "initial": {"rotation_deg": -2.0, "scale": 1.0, "origin_at": [11.55, 0.27], "note": "origin_at is the map point placed on the plan origin"},

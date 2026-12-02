@@ -47,25 +47,18 @@ fn thickness(m: &Measurements, sol: &Solution, face: &Face) -> f64 {
         .unwrap_or(0.0)
 }
 
-/// Direction class of a face: H (level), V (square), A (on the slant), B (square to the slant),
-/// F (free).
-pub fn direction(m: &Measurements, face: &str) -> &'static str {
+/// Direction class of a face: `horizontal`, `vertical`, `angle` (with the angle reference that
+/// holds it, such as a parameter name or a parameter plus an offset in degrees), or `free`.
+pub fn direction<'a>(m: &'a Measurements, face: &str) -> (&'static str, Option<&'a str>) {
     for c in m.constraints.iter().filter(|c| c.basis != Basis::Candidate) {
         match &c.relation {
-            Relation::Horizontal { face: Some(f), .. } if f == face => return "H",
-            Relation::Vertical { face: Some(f), .. } if f == face => return "V",
-            Relation::Angle { face: f, param } if f == face => {
-                let (_, off) = parse_angle_param(param).unwrap_or(("", 0.0));
-                return if (off.rem_euclid(180.0) - 90.0).abs() < 1e-9 {
-                    "B"
-                } else {
-                    "A"
-                };
-            }
+            Relation::Horizontal { face: Some(f), .. } if f == face => return ("horizontal", None),
+            Relation::Vertical { face: Some(f), .. } if f == face => return ("vertical", None),
+            Relation::Angle { face: f, param } if f == face => return ("angle", Some(param)),
             _ => {}
         }
     }
-    "F"
+    ("free", None)
 }
 
 /// Distance from a face's line to a corner, or to the midpoint of another face.
@@ -257,13 +250,14 @@ fn faces_json(m: &Measurements, sol: &Solution) -> Map<String, Value> {
             let (len, g) = sol.face_length(id).unwrap();
             let taped = taped_length(m, id);
             let ev = evidence(m, sol, id);
-            let face = json!({
+            let (dir, angle) = direction(m, id);
+            let mut face = json!({
                 "room": f.room,
                 "from": f.from,
                 "to": f.to,
                 "kind": f.kind,
                 "thickness": thickness(m, sol, f),
-                "dir": direction(m, id),
+                "dir": dir,
                 "taped": taped,
                 "length": len,
                 "sigma": sol.sigma(&g),
@@ -272,28 +266,39 @@ fn faces_json(m: &Measurements, sol: &Solution) -> Map<String, Value> {
                 "evidence": ev,
                 "photo": sol.image_length(id),
             });
+            if let Some(a) = angle {
+                face["angle"] = json!(a);
+            }
             (id.clone(), face)
         })
         .collect()
 }
 
 fn solve_json(m: &Measurements, sol: &Solution) -> Value {
-    let alpha = sol.param("alpha").map(|(v, _)| v.to_degrees());
-    let lidar = m
-        .references
-        .iter()
-        .find(|(_, r)| matches!(r, Reference::OccupancyMap(_)))
-        .and_then(|(id, _)| sol.map_transform(id).map(|t| (id, t)))
-        .map(|(id, [phi, tx, ty, sc])| {
-            json!({"reference": id, "phi_deg": phi.to_degrees(), "t": [tx, ty], "scale": sc})
-        });
     json!({
-        "alpha_deg": alpha,
-        "lidar": lidar,
         "parameters": parameters_json(m, sol),
+        "references": references_json(m, sol),
         "residuals": residuals_json(m, sol),
         "fit": crate::fit::fit(m, sol),
     })
+}
+
+/// Each reference's fitted transform, by id: an occupancy map's rotation, translation and scale
+/// onto the plan (`plan = scale R(phi) map + t`). A plan image has no fitted transform.
+fn references_json(m: &Measurements, sol: &Solution) -> Map<String, Value> {
+    m.references
+        .keys()
+        .filter_map(|id| {
+            let [phi, tx, ty, sc] = sol.map_transform(id)?;
+            let t = json!({
+                "kind": "occupancy_map",
+                "phi_deg": phi.to_degrees(),
+                "t": [tx, ty],
+                "scale": sc,
+            });
+            Some((id.clone(), t))
+        })
+        .collect()
 }
 
 /// Solved less taped, per dimension: keyed by face for a length, `from->to` for a distance.
@@ -325,16 +330,20 @@ fn parameters_json(m: &Measurements, sol: &Solution) -> Map<String, Value> {
             let k = p.scale();
             let entry = match sol.param(name) {
                 Some((v, Some(col))) => json!({
+                    "unit": p.unit(),
                     "value": v / k,
                     "sigma": sol.cov[(col, col)].max(0.0).sqrt() / k,
                     "estimated": true,
                 }),
                 Some((v, None)) => json!({
+                    "unit": p.unit(),
                     "value": v / k,
                     "sigma": if p.fixed { Some(0.0) } else { p.sigma },
                     "estimated": false,
                 }),
-                None => json!({"value": null, "sigma": null, "estimated": false}),
+                None => {
+                    json!({"unit": p.unit(), "value": null, "sigma": null, "estimated": false})
+                }
             };
             (name.clone(), entry)
         })

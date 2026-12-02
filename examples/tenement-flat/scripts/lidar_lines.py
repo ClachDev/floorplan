@@ -1,11 +1,11 @@
 """Fit straight wall segments to the lidar map by RANSAC and print them in map metres.
-The segments in data/measurements.json (references.mote_2026_08_02.segments) were read off
+The segments in ../measurements.json (references.mote_2026_08_02.segments) were read off
 this output and matched to faces by hand."""
 import os, subprocess
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-png = os.path.join(HERE, "data", "lidar", "map_raw.png")
+png = os.path.join(HERE, "..", "lidar", "map_raw.png")
 raw = subprocess.run(["convert", png, "-colorspace", "gray", "-depth", "8", "gray:-"], capture_output=True, check=True).stdout
 w, h, res = 236, 181, 0.05
 g = np.frombuffer(raw, dtype=np.uint8).reshape(h, w)

@@ -1,4 +1,4 @@
-//! Times a full solve of a measurements file: `cargo run --release --example bench [path]`.
+//! Times a full solve of a measurements file: `cargo run --release --example bench <path>`.
 
 use std::time::Instant;
 
@@ -7,7 +7,7 @@ use floorplan_solver::{plan, solve, Measurements};
 fn main() {
     let path = std::env::args()
         .nth(1)
-        .unwrap_or_else(|| "data/measurements.json".into());
+        .expect("usage: bench <measurements.json>");
     let text = std::fs::read_to_string(&path).expect("read measurements");
     let runs = 50;
     let mut times = Vec::with_capacity(runs);
