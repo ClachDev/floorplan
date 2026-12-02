@@ -263,6 +263,14 @@ export function newSurvey(): Measurements {
 /** A survey with no rooms has nothing to solve. */
 export const isBlank = (doc: Measurements): boolean => Object.keys(doc.rooms).length === 0;
 
+/** The document with the collections the solver defaults when absent (constraints, dimensions,
+ * openings, references) filled in empty; the same object when none is missing. */
+export function withDefaults(doc: Measurements): Measurements {
+  const { constraints = [], dimensions = [], openings = [], references = {} } = doc as Partial<Measurements>;
+  if (doc.constraints && doc.dimensions && doc.openings && doc.references) return doc;
+  return { ...doc, constraints, dimensions, openings, references };
+}
+
 /** Priors for what a first room needs and nothing has measured yet, metres. */
 const NEW_WALL = { prior: 0.1, sigma: 0.05 };
 const NEW_HEIGHT = { prior: 2.4, sigma: 0.1 };
@@ -313,7 +321,7 @@ export function addRoom(doc: Measurements, spec: NewRoom): AddedRoom {
     if (thickness === null && spec.thickness === undefined && kind !== "open")
       thickness = assumeLength(d, "t", NEW_WALL, "wall thickness assumed by the editor; tape one at a reveal");
     if (!d.floors[floor]) {
-      const height = assumeLength(d, "h", NEW_HEIGHT, "floor-to-ceiling height assumed by the editor; tape it");
+      const height = assumeLength(d, "h", NEW_HEIGHT, "room height assumed by the editor; tape it");
       d.floors[floor] = { name: "Floor 1", elevation: 0, height, origin: { corner: corners[0] } };
     }
     d.rooms[room] = { name: spec.name ?? `Room ${room.slice(1)}`, floor, kind: "indoor", area_id: null, corners };

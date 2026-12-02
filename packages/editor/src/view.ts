@@ -2,7 +2,7 @@
 
 import { add, dist, outwardNormal, scale, sub, unit } from "./geom.js";
 import { constraintSubjects } from "./commands.js";
-import type { CheckReport, Measurements, OccupancyMap, Opening, PlanImage, PlanJson, Vec2 } from "./types.js";
+import type { CheckReport, Measurements, OccupancyMap, Opening, PlanImage, PlanJson, SolvedPlan, Vec2 } from "./types.js";
 
 /** black: sigma within complete_sigma; blue: above it, or unknown; red: a residual over 3 sigma. */
 export type Tone = "ok" | "uncertain" | "strained";
@@ -44,7 +44,7 @@ export interface FaceView {
   thickness: number | null;
 }
 
-export function faceViews(doc: Measurements, plan: PlanJson, report: CheckReport | null): FaceView[] {
+export function faceViews(doc: Measurements, plan: SolvedPlan, report: CheckReport | null): FaceView[] {
   const items = new Map(report?.items.map((i) => [i.id, i]) ?? []);
   const strained = new Set<string>();
   for (const s of report?.strained ?? []) if (s.sigmas > STRAINED_SIGMAS) for (const f of facesOfResidual(doc, s.origin)) strained.add(f);
@@ -64,7 +64,7 @@ export function faceViews(doc: Measurements, plan: PlanJson, report: CheckReport
 }
 
 /** Position along its face of an opening's near and far edge, in plan metres. */
-export function openingSpan(doc: Measurements, plan: PlanJson, o: Opening): { start: Vec2; end: Vec2; normal: Vec2; thickness: number } | null {
+export function openingSpan(doc: Measurements, plan: SolvedPlan, o: Opening): { start: Vec2; end: Vec2; normal: Vec2; thickness: number } | null {
   const f = doc.faces[o.face];
   if (!f) return null;
   const a = plan.vertices[f.from];
@@ -78,7 +78,7 @@ export function openingSpan(doc: Measurements, plan: PlanJson, o: Opening): { st
   return { start: add(p, scale(u, offset)), end: add(p, scale(u, offset + width)), normal: outwardNormal(a, b), thickness: t };
 }
 
-export function fieldValue(doc: Measurements, plan: PlanJson, f: { value?: number; param?: string } | undefined): number | null {
+export function fieldValue(doc: Measurements, plan: SolvedPlan, f: { value?: number; param?: string } | undefined): number | null {
   if (!f) return null;
   if (f.value !== undefined) return f.value;
   if (f.param) return plan.parameters[f.param]?.value ?? doc.parameters[f.param]?.prior ?? null;
@@ -87,7 +87,7 @@ export function fieldValue(doc: Measurements, plan: PlanJson, f: { value?: numbe
 
 /** SVG matrix [a, b, c, d, e, f] taking image pixels to plan metres, or null when the image has
  * no scale or no placed origin yet. The origin corner's pick lands on its solved position. */
-export function planImageMatrix(r: PlanImage, plan: PlanJson): number[] | null {
+export function planImageMatrix(r: PlanImage, plan: SolvedPlan): number[] | null {
   let sx: number | null = null;
   let sy: number | null = null;
   for (const a of r.scale) {
@@ -116,13 +116,15 @@ export function frameLayout(r: PlanImage, natural: Vec2): { w: number; h: number
   return { w, h, x: (w - width) / 2, y: (h - height) / 2, width, height, rotate: rot };
 }
 
-/** Similarity from occupancy-map metres to plan metres: plan = s R(phi) map + t. */
-export function mapMatrix(plan: PlanJson): number[] {
-  const phi = (plan.lidar_phi_deg * Math.PI) / 180;
-  const s = plan.lidar_scale;
-  const c = Math.cos(phi) * s;
-  const n = Math.sin(phi) * s;
-  return [c, n, -n, c, plan.lidar_t[0], plan.lidar_t[1]];
+/** Similarity from occupancy map `id`'s metres to plan metres, plan = s R(phi) map + t, as the
+ * solve fitted it; null when the solve has no transform for that map. */
+export function mapMatrix(plan: SolvedPlan, id: string): number[] | null {
+  const m = plan.maps[id];
+  if (!m) return null;
+  const phi = (m.phi_deg * Math.PI) / 180;
+  const c = Math.cos(phi) * m.scale;
+  const n = Math.sin(phi) * m.scale;
+  return [c, n, -n, c, m.t[0], m.t[1]];
 }
 
 export function applyMatrix(m: number[], p: Vec2): Vec2 {
@@ -138,31 +140,36 @@ export function invertMatrix(m: number[]): number[] {
   return [a, b, c, d, -(a * m[4] + c * m[5]), -(b * m[4] + d * m[5])];
 }
 
-/** The occupancy map the solve fitted a transform for: plan.json carries the first one only. */
-export function solvedMap(doc: Measurements): [string, OccupancyMap] | null {
-  const e = Object.entries(doc.references).find(([, r]) => r.kind === "occupancy_map");
-  return (e as [string, OccupancyMap] | undefined) ?? null;
+/** The occupancy maps the document holds, by reference id. */
+export function occupancyMaps(doc: Measurements): [string, OccupancyMap][] {
+  return Object.entries(doc.references).filter((e): e is [string, OccupancyMap] => e[1].kind === "occupancy_map");
 }
 
 export function formatCm(m: number, digits = 1): string {
   return `${(m * 100).toFixed(digits)}`;
 }
 
+/** Reads a `plan.json` for drawing: each room's solved corners by corner id, and each wall as a
+ * centreline band. */
+export function solvedPlan(raw: PlanJson, doc: Measurements): SolvedPlan {
+  const vertices: Record<string, Vec2> = {};
+  const walls: SolvedPlan["walls"] = [];
+  const place = (room: string, points: Vec2[]) => doc.rooms[room]?.corners.forEach((c, i) => points[i] && (vertices[c] = points[i]));
+  for (const floor of raw.floors) {
+    for (const [id, r] of Object.entries(floor.rooms)) place(id, r.inner);
+    for (const o of floor.outdoor) place(o.id, o.points);
+    for (const [id, w] of Object.entries(floor.walls))
+      if (w.thickness) walls.push({ id, a: floor.nodes[w.a], b: floor.nodes[w.b], thickness: w.thickness });
+  }
+  const maps = Object.fromEntries(Object.entries(raw.solve.references).filter(([, r]) => r.kind === "occupancy_map"));
+  return { raw, vertices, faces: raw.faces, walls, parameters: raw.solve.parameters, maps, fit: raw.solve.fit };
+}
+
 const BLANK_FIT = { ok: true, cost: 0, residuals: 0, unknowns: 0, cost_per_dof: null, limit: 3, folded: [], worst: [] };
 
 /** The solve of a survey with no rooms: nothing placed. */
-export function blankPlan(): PlanJson {
-  return {
-    alpha_deg: null,
-    lidar_phi_deg: 0,
-    lidar_t: [0, 0],
-    lidar_scale: 1,
-    vertices: {},
-    edges: {},
-    walls_outer: {},
-    parameters: {},
-    fit: { ...BLANK_FIT },
-  };
+export function blankPlan(): SolvedPlan {
+  return { raw: null, vertices: {}, faces: {}, walls: [], parameters: {}, maps: {}, fit: { ...BLANK_FIT } };
 }
 
 /** The check of a survey with no rooms: nothing to measure yet. */

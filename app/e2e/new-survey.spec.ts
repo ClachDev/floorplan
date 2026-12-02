@@ -5,7 +5,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test, type Page } from "@playwright/test";
-import type { CheckReport, FloorplanEditor, Measurements, PlanJson } from "@floorplan/editor";
+import type { CheckReport, FloorplanEditor, Measurements } from "@floorplan/editor";
 import { PORTS } from "../playwright.config.js";
 
 const repo = resolve(fileURLToPath(new URL(".", import.meta.url)), "../..");
@@ -19,12 +19,12 @@ async function open(page: Page): Promise<void> {
   await page.goto("/");
   await page.waitForFunction(() => {
     const el = document.querySelector("floorplan-editor") as FloorplanEditor | null;
-    return !!el?.plan && !!el?.report;
+    return !!el?.report;
   });
 }
 
 const doc = (page: Page) => page.evaluate(() => (document.querySelector("floorplan-editor") as FloorplanEditor).measurements as Measurements);
-const plan = (page: Page) => page.evaluate(() => (document.querySelector("floorplan-editor") as FloorplanEditor).plan as PlanJson);
+const corners = (page: Page) => page.evaluate(() => (document.querySelector("floorplan-editor") as FloorplanEditor).corners);
 const report = (page: Page) => page.evaluate(() => (document.querySelector("floorplan-editor") as FloorplanEditor).report as CheckReport);
 
 test("a missing file opens as a blank survey, and the first room creates it", async ({ page }) => {
@@ -54,12 +54,12 @@ test("a missing file opens as a blank survey, and the first room creates it", as
   expect(floor.origin.corner).toBe(room.corners[0]);
   expect(saved.sketch[room.corners[0]]).toEqual([0, 0]);
   expect(saved.constraints.map((c) => c.kind).sort()).toEqual(["horizontal", "horizontal", "vertical", "vertical"]);
-  expect((await plan(page)).vertices[room.corners[0]]).toEqual([0, 0]);
+  expect((await corners(page))[room.corners[0]]).toEqual([0, 0]);
   await page.screenshot({ path: join(shots, "new-survey-1440x900.png") });
 
   const out = (() => {
     try {
-      return execFileSync("cargo", ["run", "--release", "-q", "-p", "floorplan-cli", "--", "check", "--json", "--measurements", file], { cwd: repo, encoding: "utf8" });
+      return execFileSync("cargo", ["run", "--release", "-q", "-p", "floorplan-cli", "--", "check", "--json", file], { cwd: repo, encoding: "utf8" });
     } catch (e) {
       return (e as { stdout: string }).stdout;
     }

@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use floorplan_solver::model::SourceKind;
 
 /// Files and directories scanned, relative to the repository root.
-const SCANNED: &[&str] = &["crates", "render.py"];
+const SCANNED: &[&str] = &["crates", "render.py", "packages/editor/src", "app"];
 
 /// Extensions of the source files scanned under a directory.
 const SOURCE: &[&str] = &[
@@ -18,7 +18,17 @@ const SOURCE: &[&str] = &[
 ];
 
 /// Directories skipped anywhere below a scanned path.
-const SKIPPED: &[&str] = &["tests", "test", "fixtures", "target", "node_modules", "pkg"];
+const SKIPPED: &[&str] = &[
+    "tests",
+    "test",
+    "fixtures",
+    "target",
+    "node_modules",
+    "pkg",
+    "dist",
+    "test-results",
+    "playwright-report",
+];
 
 fn sources(path: &Path, out: &mut Vec<PathBuf>) {
     if path.is_file() {

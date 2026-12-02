@@ -5,9 +5,9 @@ import { angleDiffDeg, dist, lineAngleDeg, mid, outwardNormal, projectT, sub, un
 import { formatStep, gridLines, gridStep, type Grid, type GridMode } from "./grid.js";
 import { History } from "./history.js";
 import { ALL_TARGETS, SNAP_KINDS, SNAP_RADIUS_PX, inferConstraints, snap, snapAngles, type SnapContext, type SnapResult, type SnapTargets } from "./snap.js";
-import { wasmSolver, type Solver } from "./solver.js";
+import { wasmSolver, type Pin, type Solver } from "./solver.js";
 import { styles } from "./styles.js";
-import type { Basis, CheckReport, Constraint, Measurements, Opening, OpeningKind, PlanImage, PlanJson, Reading, Vec2 } from "./types.js";
+import type { Basis, CheckReport, Constraint, Measurements, Opening, OpeningKind, PlanImage, PlanJson, Reading, SolvedPlan, Vec2 } from "./types.js";
 import {
   applyMatrix,
   blankPlan,
@@ -18,9 +18,10 @@ import {
   frameLayout,
   invertMatrix,
   mapMatrix,
+  occupancyMaps,
   openingSpan,
   planImageMatrix,
-  solvedMap,
+  solvedPlan,
   type FaceView,
 } from "./view.js";
 
@@ -129,7 +130,7 @@ export class FloorplanEditor extends LitElement {
   declare solver: Solver | null;
 
   private declare _doc: Measurements | null;
-  private declare _plan: PlanJson | null;
+  private declare _plan: SolvedPlan | null;
   private declare _report: CheckReport | null;
   private declare _error: string | null;
   private declare _message: string | null;
@@ -253,8 +254,10 @@ export class FloorplanEditor extends LitElement {
 
   // Document
 
-  private load(doc: Measurements): void {
+  private load(given: Measurements): void {
+    const doc = cmd.withDefaults(given);
     this._doc = doc;
+    this.measurements = doc;
     this.history = new History(doc);
     if (!this.solver) return;
     this.solveCurrent();
@@ -277,8 +280,8 @@ export class FloorplanEditor extends LitElement {
   }
 
   /** Solves `doc`; a survey with no rooms solves to an empty plan. */
-  private solveDoc(doc: Measurements): PlanJson {
-    return cmd.isBlank(doc) ? blankPlan() : this.solver!.solve(JSON.stringify(doc));
+  private solveDoc(doc: Measurements, pins?: Pin[]): SolvedPlan {
+    return cmd.isBlank(doc) ? blankPlan() : solvedPlan(this.solver!.solve(JSON.stringify(doc), pins), doc);
   }
 
   private scheduleCheck(delay = CHECK_DEBOUNCE_MS): void {
@@ -305,7 +308,7 @@ export class FloorplanEditor extends LitElement {
   private commit(next: Measurements | (() => Measurements)): boolean {
     if (!this.history || !this.solver) return false;
     let doc: Measurements;
-    let plan: PlanJson;
+    let plan: SolvedPlan;
     try {
       doc = typeof next === "function" ? next() : next;
       plan = this.solveDoc(doc);
@@ -318,7 +321,7 @@ export class FloorplanEditor extends LitElement {
     return true;
   }
 
-  private setDoc(doc: Measurements, plan?: PlanJson): void {
+  private setDoc(doc: Measurements, plan?: SolvedPlan): void {
     this._doc = doc;
     this.measurements = doc;
     if (plan) {
@@ -329,9 +332,14 @@ export class FloorplanEditor extends LitElement {
     this.scheduleCheck();
   }
 
-  /** The latest solve, as plan.json. */
+  /** The latest solve, as plan.json; null before the first solve and for a survey with no rooms. */
   get plan(): PlanJson | null {
-    return this._plan;
+    return this._plan?.raw ?? null;
+  }
+
+  /** Every room corner's solved position, by corner id. */
+  get corners(): Record<string, Vec2> {
+    return this._plan?.vertices ?? {};
   }
 
   /** The latest check() report. */
@@ -421,9 +429,10 @@ export class FloorplanEditor extends LitElement {
       .filter(([, f]) => f.from !== exclude && f.to !== exclude)
       .map(([id, f]) => ({ id, a: plan.vertices[f.from], b: plan.vertices[f.to] }))
       .filter((f) => f.a && f.b);
-    const map = solvedMap(doc);
-    const m = mapMatrix(plan);
-    const segments = map && !this._hidden[map[0]] ? map[1].segments.map((s) => ({ a: applyMatrix(m, s.a), b: applyMatrix(m, s.b) })) : [];
+    const segments = occupancyMaps(doc).flatMap(([id, r]) => {
+      const m = mapMatrix(plan, id);
+      return m && !this._hidden[id] ? r.segments.map((s) => ({ a: applyMatrix(m, s.a), b: applyMatrix(m, s.b) })) : [];
+    });
     return {
       corners,
       faces,
@@ -543,7 +552,7 @@ export class FloorplanEditor extends LitElement {
     const g = this.gesture;
     if (g?.kind !== "drag" || !g.corner || !g.at || !this.solver) return;
     try {
-      this._plan = this.solver.solve(this.json, [{ corner: g.corner, at: g.at, sigma: PIN_SIGMA }]);
+      this._plan = this.solveDoc(this._doc!, [{ corner: g.corner, at: g.at, sigma: PIN_SIGMA }]);
     } catch (e) {
       this._error = (e as Error).message;
     }
@@ -806,16 +815,17 @@ export class FloorplanEditor extends LitElement {
 
   private segmentClick(p: Vec2): void {
     const face = this._sel.faces[0];
-    const map = solvedMap(this._doc!);
-    if (!face || !map) return this.flash("select a face to assign the segment to");
+    const ref = this._segRef;
+    const m = ref ? mapMatrix(this._plan!, ref) : null;
+    if (!face || !ref || !m) return this.flash("select a face to assign the segment to");
     if (!this._segStart) {
       this._segStart = p;
       return;
     }
-    const inv = invertMatrix(mapMatrix(this._plan!));
+    const inv = invertMatrix(m);
     const seg = { face, a: applyMatrix(inv, this._segStart), b: applyMatrix(inv, p) };
     this._segStart = null;
-    this.commit(() => cmd.addSegment(this._doc!, map[0], seg));
+    this.commit(() => cmd.addSegment(this._doc!, ref, seg));
   }
 
   // Constraints
@@ -1097,24 +1107,25 @@ export class FloorplanEditor extends LitElement {
     </div>`;
   }
 
-  private renderPlan(doc: Measurements, plan: PlanJson): TemplateResult {
+  private renderPlan(doc: Measurements, plan: SolvedPlan): TemplateResult {
     const S = this.toScreen;
     const faces = faceViews(doc, plan, this._report);
     const sel = this._sel;
     const highlight = new Set(this.highlightFaces());
     const items = new Map(this._report?.items.map((i) => [i.id, i]) ?? []);
     const pts = (ps: Vec2[]) => ps.map((p) => S(p).map((v) => v.toFixed(1)).join(",")).join(" ");
-    const pathOf = (ps: Vec2[]) => `M${pts(ps).replaceAll(" ", "L")}Z`;
     const toneVar = (f: FaceView) => `var(--fe-${f.tone})`;
     return svg`
       ${this.renderUnderlays(doc, plan)}
       ${this.renderGrid()}
+      <g data-walls>${plan.walls.map((w) => {
+        const [a, b] = [S(w.a), S(w.b)];
+        return svg`<line data-wall=${w.id} x1=${a[0]} y1=${a[1]} x2=${b[0]} y2=${b[1]} stroke="var(--fe-wall)" stroke-width=${w.thickness * this._view.k} stroke-linecap="square" />`;
+      })}</g>
       ${Object.entries(doc.rooms).map(([id, r]) => {
         const inner = r.corners.map((c) => plan.vertices[c]).filter(Boolean);
-        const outer = plan.walls_outer[r.name];
         const selected = sel.room === id;
         return svg`
-          ${outer && r.kind === "indoor" ? svg`<path d="${pathOf(outer)} ${pathOf(inner)}" fill-rule="evenodd" fill="var(--fe-wall)" />` : nothing}
           <polygon data-room=${id} points=${pts(inner)} fill=${r.kind === "indoor" ? "var(--fe-room)" : "transparent"} fill-opacity=${r.kind === "indoor" ? 0.85 : 1}
             stroke=${selected ? "var(--fe-select)" : "none"} stroke-width="2" stroke-dasharray=${r.kind === "outdoor" ? "6 4" : "none"} />`;
       })}
@@ -1146,7 +1157,7 @@ export class FloorplanEditor extends LitElement {
     `;
   }
 
-  private renderUnderlays(doc: Measurements, plan: PlanJson): TemplateResult[] {
+  private renderUnderlays(doc: Measurements, plan: SolvedPlan): TemplateResult[] {
     const v = this._view;
     const V = [v.k, 0, 0, v.k, v.tx, v.ty];
     const mul = (a: number[], b: number[]) => [
@@ -1158,13 +1169,13 @@ export class FloorplanEditor extends LitElement {
       a[1] * b[4] + a[3] * b[5] + a[5],
     ];
     const out: TemplateResult[] = [];
-    const map = solvedMap(doc);
     for (const [id, r] of Object.entries(doc.references)) {
       if (this._hidden[id]) continue;
       if (r.kind === "occupancy_map") {
-        if (!map || map[0] !== id) continue;
-        const M = mul(V, mapMatrix(plan));
-        const segs = r.segments.map((s) => [this.toScreen(applyMatrix(mapMatrix(plan), s.a)), this.toScreen(applyMatrix(mapMatrix(plan), s.b))]);
+        const m = mapMatrix(plan, id);
+        if (!m) continue;
+        const M = mul(V, m);
+        const segs = r.segments.map((s) => [this.toScreen(applyMatrix(m, s.a)), this.toScreen(applyMatrix(m, s.b))]);
         out.push(svg`<g data-underlay=${id} pointer-events="none">
           <image href=${this.assets.url(r.image)} transform="matrix(${M.join(" ")}) scale(${r.resolution})" opacity="0.35" style="image-rendering:pixelated" />
           ${segs.map(([a, b]) => svg`<line x1=${a[0]} y1=${a[1]} x2=${b[0]} y2=${b[1]} stroke="#16a34a" stroke-width="2" stroke-opacity="0.8" />`)}
@@ -1233,7 +1244,7 @@ export class FloorplanEditor extends LitElement {
     return svg`<g pointer-events="none" data-grid-lines>${minor.map((l) => line(l, 0.12))}${major.map((l) => line(l, 0.3))}</g>`;
   }
 
-  private renderOpening(doc: Measurements, plan: PlanJson, o: Opening, items: Map<string, { passing: boolean }>): TemplateResult | typeof nothing {
+  private renderOpening(doc: Measurements, plan: SolvedPlan, o: Opening, items: Map<string, { passing: boolean }>): TemplateResult | typeof nothing {
     const span = openingSpan(doc, plan, o);
     if (!span) return nothing;
     const S = this.toScreen;
@@ -1281,7 +1292,7 @@ export class FloorplanEditor extends LitElement {
       font-size="10" fill="var(--fe-${f.tone})" pointer-events="none">(${formatCm(f.length)} ±${formatCm(f.sigma)})</text>`;
   }
 
-  private renderGlyphs(doc: Measurements, plan: PlanJson): TemplateResult[] {
+  private renderGlyphs(doc: Measurements, plan: SolvedPlan): TemplateResult[] {
     const perFace = new Map<string, number[]>();
     doc.constraints.forEach((c, i) => {
       const f = cmd.constraintSubjects(c).faces.at(-1) ?? "";
@@ -1406,7 +1417,7 @@ export class FloorplanEditor extends LitElement {
     if (s.faces.length === 1) {
       const id = s.faces[0];
       const f = doc.faces[id];
-      const e = plan.edges[id];
+      const e = plan.faces[id];
       const item = items.get(`face:${id}`);
       const thick = Object.entries(doc.parameters).filter(([, p]) => (p.unit ?? "m") === "m");
       parts.push(html`<h3>Face ${id}</h3>
@@ -1649,7 +1660,7 @@ export class FloorplanEditor extends LitElement {
                 <button @click=${() => this.commit(() => cmd.removeReference(doc, id))}>Remove</button></div>
                 ${this._pickRef === id ? html`${scaling}${picking}` : nothing}`
             : html`<div class="row">
-                <button class=${this._tool === "segment" ? "on" : ""} ?disabled=${solvedMap(doc)?.[0] !== id} @click=${() => {
+                <button class=${this._tool === "segment" ? "on" : ""} ?disabled=${!this._plan?.maps[id]} @click=${() => {
                   this.setTool("segment");
                   this._segRef = id;
                 }}>Draw segment for ${this._sel.faces[0] ?? "the selected face"}</button></div>`}

@@ -167,19 +167,26 @@ export interface Measurements {
   unresolved?: Record<string, unknown>;
 }
 
-export interface PlanEdge {
+/** A face as `plan.json` reports it. */
+export interface PlanFace {
+  room: string;
   from: string;
   to: string;
+  kind: FaceKind;
+  thickness: number | null;
+  dir: string;
+  angle?: string;
+  taped: number | null;
   length: number;
   sigma: number;
-  taped: number | null;
-  photo: number | null;
+  residual: number | null;
+  source: string | null;
   evidence: string[];
-  thickness: number | null;
-  kind: FaceKind;
+  photo: number | null;
 }
 
 export interface PlanParameter {
+  unit: "m" | "deg";
   value: number | null;
   sigma: number | null;
   estimated: boolean;
@@ -196,15 +203,66 @@ export interface Fit {
   worst: { origin: string; sigmas: number }[];
 }
 
+/** A fitted occupancy map: plan = scale R(phi) map + t. */
+export interface MapTransform {
+  kind: "occupancy_map";
+  phi_deg: number;
+  t: Vec2;
+  scale: number;
+}
+
+export interface PlanWall {
+  a: string;
+  b: string;
+  thickness: number | null;
+  kind: FaceKind;
+  faces: string[];
+}
+
+export interface PlanRoom {
+  name: string;
+  area_id: string | null;
+  nodes: string[];
+  /** The room's corners, solved, in the order the room lists them. */
+  inner: Vec2[];
+  area: number;
+}
+
+export interface PlanFloor {
+  id: string;
+  name: string;
+  elevation: number;
+  height: number | null;
+  nodes: Record<string, Vec2>;
+  walls: Record<string, PlanWall>;
+  rooms: Record<string, PlanRoom>;
+  openings: unknown[];
+  outdoor: { id: string; name: string; points: Vec2[]; area: number }[];
+}
+
+/** `plan.json` v0, as the solver writes it. */
 export interface PlanJson {
-  alpha_deg: number | null;
-  lidar_phi_deg: number;
-  lidar_t: Vec2;
-  lidar_scale: number;
+  units: "m";
+  floors: PlanFloor[];
+  faces: Record<string, PlanFace>;
+  solve: {
+    parameters: Record<string, PlanParameter>;
+    references: Record<string, MapTransform>;
+    residuals: unknown[];
+    fit: Fit;
+  };
+}
+
+/** What the editor draws from a solve: corner positions and wall bands, keyed for lookup. */
+export interface SolvedPlan {
+  /** The solve as the solver wrote it; null for a survey with nothing to solve. */
+  raw: PlanJson | null;
   vertices: Record<string, Vec2>;
-  edges: Record<string, PlanEdge>;
-  walls_outer: Record<string, Vec2[]>;
+  faces: Record<string, PlanFace>;
+  walls: { id: string; a: Vec2; b: Vec2; thickness: number }[];
   parameters: Record<string, PlanParameter>;
+  /** Fitted transform of each occupancy map, by reference id. */
+  maps: Record<string, MapTransform>;
   fit: Fit;
 }
 
