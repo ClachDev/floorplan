@@ -301,7 +301,7 @@ fn measurements(s: &Survey, mut rng: Option<&mut Rng>) -> Measurements {
         .map(|(id, cs)| {
             (
                 id.to_string(),
-                json!({"name": id.to_uppercase(), "floor": "main", "area_id": null, "corners": cs}),
+                json!({"name": id.to_uppercase(), "floor": "main", "kind": "indoor", "area_id": null, "corners": cs}),
             )
         })
         .collect();

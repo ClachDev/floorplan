@@ -57,7 +57,7 @@ pub(crate) enum Kind {
     /// `|p_b - p_a| - value`
     Length { a: usize, b: usize, value: f64 },
     /// Distance of the midpoint of corners `q` from the line through `la`, `lb` (measured from
-    /// `o`), less `off`. A single corner is given twice.
+    /// `o`), less `k` times `off`. A single corner is given twice.
     Offset {
         la: usize,
         lb: usize,
@@ -65,6 +65,7 @@ pub(crate) enum Kind {
         o: usize,
         q: [usize; 2],
         off: PVal,
+        k: f64,
     },
     /// Distance of corner `q` from a map segment carried into the plan by the map transform at `col`.
     Segment {
@@ -324,9 +325,9 @@ impl Problem {
         });
     }
 
-    /// Distance of corners `q` (their midpoint) from a face's line, less `off`: signed outward
-    /// when `outward`, unsigned otherwise.
-    fn face_line(&self, f: &str, q: [usize; 2], outward: bool, off: PVal) -> Kind {
+    /// Distance of corners `q` (their midpoint) from a face's line, less `k` times `off`: signed
+    /// outward when `outward`, unsigned otherwise.
+    fn face_line(&self, f: &str, q: [usize; 2], outward: bool, off: PVal, k: f64) -> Kind {
         let fx = self.faces[f];
         Kind::Offset {
             la: fx.a,
@@ -339,6 +340,7 @@ impl Problem {
             o: fx.a,
             q,
             off,
+            k,
         }
     }
 
@@ -401,10 +403,12 @@ impl Problem {
                     point,
                     face,
                     offset,
+                    offset_scale,
                 } => {
                     let off = offset.as_deref().map_or(PVal::Const(0.0), pval);
                     let q = [self.corners[point]; 2];
-                    vec![(self.face_line(face, q, true, off), sigma(sig.offset))]
+                    let k = offset_scale.unwrap_or(1.0);
+                    vec![(self.face_line(face, q, true, off, k), sigma(sig.offset))]
                 }
             };
             for (kind, s) in kinds {
@@ -418,7 +422,7 @@ impl Problem {
         let fx = self.faces[fb];
         [fx.a, fx.b]
             .into_iter()
-            .map(|q| (self.face_line(fa, [q, q], true, off), sigma))
+            .map(|q| (self.face_line(fa, [q, q], true, off, 1.0), sigma))
             .collect()
     }
 
@@ -447,7 +451,7 @@ impl Problem {
                         Some(t) => [t.a, t.b],
                         None => [self.corners[to]; 2],
                     };
-                    self.face_line(from, q, false, PVal::Const(d.value))
+                    self.face_line(from, q, false, PVal::Const(d.value), 1.0)
                 }
             };
             self.push(kind, s, ResidualOrigin::Dimension(di));
@@ -648,6 +652,7 @@ fn eval_kind(k: &Kind, x: &[f64], g: &mut Vec<(usize, f64)>) -> f64 {
             o,
             q,
             off,
+            k,
         } => {
             let (pa, pb, po) = (p(la), p(lb), p(o));
             let (q0, q1) = (p(q[0]), p(q[1]));
@@ -678,9 +683,9 @@ fn eval_kind(k: &Kind, x: &[f64], g: &mut Vec<(usize, f64)>) -> f64 {
             }
             push2(g, o, [-s * nn[0], -s * nn[1]]);
             if let PVal::Var(col) = off {
-                g.push((col, -1.0));
+                g.push((col, -k));
             }
-            s * dist - off.get(x)
+            s * dist - k * off.get(x)
         }
         Kind::Segment { col, nm, c1, q } => {
             let (phi, t, sc) = (x[col], [x[col + 1], x[col + 2]], x[col + 3]);
@@ -733,6 +738,7 @@ mod tests {
                 o: 0,
                 q: [2, 2],
                 off: PVal::Var(9),
+                k: 0.5,
             },
             Kind::Offset {
                 la: 1,
@@ -741,6 +747,7 @@ mod tests {
                 o: 2,
                 q: [3, 0],
                 off: PVal::Const(0.4),
+                k: 1.0,
             },
             Kind::Segment {
                 col: 9,

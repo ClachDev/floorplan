@@ -397,9 +397,8 @@ fn print_areas(w: &mut impl Write, plan: &Value) -> io::Result<()> {
             .unwrap_or_default();
         writeln!(w, "  {room:15} {:6.2}  plan {p}", num(&r["area"]))?;
     }
-    if let Some(b) = plan["balcony"].as_array().filter(|b| !b.is_empty()) {
-        let poly: Vec<[f64; 2]> = b.iter().map(|p| [num(&p[0]), num(&p[1])]).collect();
-        writeln!(w, "  {:15} {:6.2}", "balcony", plan::polygon_area(&poly))?;
+    for (name, r) in plan["outdoor"].as_object().unwrap() {
+        writeln!(w, "  {name:15} {:6.2}  outdoor", num(&r["area"]))?;
     }
     Ok(())
 }

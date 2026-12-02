@@ -12,13 +12,15 @@ TH = {k: p["value"] for k, p in D["parameters"].items()}
 PLAN_REF = next(r for r in M["references"].values() if r["kind"] == "plan_image")
 MAP_REF = next(r for r in M["references"].values() if r["kind"] == "occupancy_map")
 V = {k: np.array(v) for k, v in D["vertices"].items()}
-E = D["edges"]
+ROOM_OF = {f: M["rooms"][v["room"]] for f, v in M["faces"].items()}
+E = {f: e for f, e in D["edges"].items() if ROOM_OF[f]["kind"] == "indoor"}
 ROOMS = D["rooms"]
 CEIL = TH["ceiling"]
 S = 60
 
 def poly_np(name): return np.array(ROOMS[name]["poly"])
-allpts = np.vstack([np.array(w) for w in D["walls_outer"].values()] + [np.array(D["balcony"])])
+OUTDOOR = [r["poly"] for r in D["outdoor"].values()]
+allpts = np.vstack([np.array(w) for w in D["walls_outer"].values()] + [np.array(p) for p in OUTDOOR])
 x0, y0 = allpts.min(0) - 0.45
 x1, y1 = allpts.max(0) + 0.45
 W, H = int((x1 - x0) * S), int((y1 - y0) * S)
@@ -55,7 +57,7 @@ svg = [f'<svg viewBox="0 0 {W} {H}" role="img" aria-label="Scaled floor plan of 
 for i in range(int(np.floor(x0)), int(np.ceil(x1)) + 1): svg.append(f'<line x1="{X(i):.0f}" y1="0" x2="{X(i):.0f}" y2="{H}"/>')
 for j in range(int(np.floor(y0)), int(np.ceil(y1)) + 1): svg.append(f'<line x1="0" y1="{Y(j):.0f}" x2="{W}" y2="{Y(j):.0f}"/>')
 svg.append('</g>')
-svg.append(f'<polygon points="{pts(D["balcony"])}" fill="var(--balcony)" stroke="var(--ink-3)" stroke-width="1.5" stroke-dasharray="5 4"/>')
+for p in OUTDOOR: svg.append(f'<polygon points="{pts(p)}" fill="var(--balcony)" stroke="var(--ink-3)" stroke-width="1.5" stroke-dasharray="5 4"/>')
 svg.append('<g fill="var(--wall)" stroke="var(--wall)" stroke-width="1">')
 for room, w in D["walls_outer"].items(): svg.append(f'<polygon points="{pts(w)}"/>')
 svg.append('</g><g fill="var(--room)">')
@@ -130,16 +132,16 @@ ov = [f'<svg viewBox="0 0 {W} {H}" role="img" aria-label="The solved plan over t
       f'<image href="data:image/png;base64,{png}" width="{png_w}" height="{png_h}" style="image-rendering:pixelated"/></g>',
       '<g fill="none" stroke="var(--measured)" stroke-width="1.6">']
 for room in ROOMS: ov.append(f'<polygon points="{pts(ROOMS[room]["poly"])}"/>')
-ov.append(f'</g><polygon points="{pts(D["balcony"])}" fill="none" stroke="var(--measured)" stroke-width="1.2" stroke-dasharray="5 4"/>')
+ov.append('</g>')
+for p in OUTDOOR: ov.append(f'<polygon points="{pts(p)}" fill="none" stroke="var(--measured)" stroke-width="1.2" stroke-dasharray="5 4"/>')
 ov.append(f'<text x="8" y="{H - 8}" font-family="IBM Plex Mono, monospace" font-size="11" fill="var(--ink-3)">lidar map of 2 Aug 2026, {100 * MAP_REF["resolution"]:.0f} cm cells, fitted at scale {D["lidar_scale"]:.3f} and {D["lidar_phi_deg"]:.1f}&#176;; black is what the robot saw, grey is where it could not go</text></svg>')
 
 # tables
-NAMES = {"L": "Living room", "O": "Office", "S": "Second bedroom", "H": "Hall", "Y": "End cupboard", "C": "Hall cupboard", "B": "Bedroom", "K": "Kitchen", "W": "Bathroom"}
 SIDE = {"w1": "west, balcony stretch", "w2": "west, office stretch", "n": "front", "s": "back", "e": "east", "w": "west", "nw": "angled front", "sw": "angled back", "k": "angled", "sk": "steep", "c": "cupboard side", "s1": "back, west part", "s2": "back, east part", "e_": ""}
 def describe(name):
-    r, side = name.split("_")
     if name == "H_sw": return "Hall", "front door wall"
-    return NAMES[r], SIDE.get(side, side)
+    side = name.split("_", 1)[1]
+    return ROOM_OF[name]["name"], SIDE.get(side, side)
 DIRN = {"H": "level", "V": "square", "A": "slant", "B": "slant &#8869;", "F": "free"}
 rows = []
 for name, e in E.items():
@@ -153,7 +155,7 @@ area_rows = "".join(f'<tr><td>{room}</td><td class="n">{r["area"]:.2f}</td><td c
 heated = sum(r["area"] for r in ROOMS.values())
 # gross internal area: rooms plus the internal walls between them (overlap of the paired faces times thickness).
 # A wall pair carries over to every face collinear with either of its faces.
-applied = [c for c in M["constraints"] if c["basis"] != "candidate"]
+applied = [c for c in M["constraints"] if c["basis"] != "candidate" and all(f in E for f in c.get("faces", []))]
 line_of = {f: {f} for f in E}
 for c in applied:
     if c["kind"] == "collinear":
@@ -168,7 +170,7 @@ for ea, eb, th in pairs:
     ta = sorted([0, (a2 - a1) @ u]); tb = sorted([(b1 - a1) @ u, (b2 - a1) @ u])
     walls_area += max(0, min(ta[1], tb[1]) - max(ta[0], tb[0])) * th
 gia = heated + walls_area + 0.3
-balcony_area = abs(np.cross(np.array(D["balcony"]), np.roll(np.array(D["balcony"]), -1, axis=0)).sum()) / 2
+balcony_area = sum(r["area"] for r in D["outdoor"].values())
 def opening_area(o):
     """Glazed or panelled area: a cladding panel runs the full ceiling height."""
     w = o["width"].get("value") or 0

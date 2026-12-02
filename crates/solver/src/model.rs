@@ -30,8 +30,6 @@ pub struct Measurements {
     #[serde(default)]
     pub references: IndexMap<String, Reference>,
     #[serde(default)]
-    pub outdoor: Vec<Outdoor>,
-    #[serde(default)]
     pub unresolved: IndexMap<String, Value>,
 }
 
@@ -171,9 +169,19 @@ impl Parameter {
 pub struct Room {
     pub name: String,
     pub floor: String,
+    pub kind: RoomKind,
     pub area_id: Option<String>,
     /// Clockwise on the plan, so that every face knows which side is inside.
     pub corners: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RoomKind {
+    Indoor,
+    /// A balcony, terrace or yard. Its faces are all open: each is an open edge, or lies on the
+    /// outer face of a wall that belongs to an indoor room.
+    Outdoor,
 }
 
 /// What lies beyond a face.
@@ -184,6 +192,8 @@ pub enum FaceKind {
     Party,
     Stair,
     Interior,
+    /// No wall: an open edge, such as a balcony railing.
+    Open,
 }
 
 /// An inner wall face of a room, from corner to corner. `thickness` names a parameter; `None` is
@@ -248,12 +258,15 @@ pub enum Relation {
     },
     /// Both corners of the second face lie on the first face's line.
     Collinear { faces: [String; 2] },
-    /// A corner lies on a face's line, or that line pushed outwards by the `offset` parameter.
+    /// A corner lies on a face's line, or that line pushed outwards by the `offset` parameter
+    /// times `offset_scale` (0.5 puts it on the centreline of a wall `offset` thick).
     PointOnFace {
         point: String,
         face: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         offset: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offset_scale: Option<f64>,
     },
 }
 
@@ -489,16 +502,6 @@ pub struct Segment {
     pub b: [f64; 2],
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Outdoor {
-    pub id: String,
-    pub kind: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub derived: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub note: Option<String>,
-}
-
 impl Measurements {
     /// Parses and validates a measurements file. A field the format does not define is an error.
     pub fn from_json(s: &str) -> Result<Self, crate::Error> {
@@ -680,8 +683,18 @@ impl Measurements {
                     ))
                 }
             }
+            if room.kind == RoomKind::Outdoor && f.kind != FaceKind::Open {
+                return invalid(format!(
+                    "face {id}: a face of outdoor room {} must be open; the wall it lies against \
+                     belongs to the indoor room",
+                    f.room
+                ));
+            }
             if let Some(t) = &f.thickness {
                 self.need_param(t, &format!("face {id}"))?;
+                if f.kind == FaceKind::Open {
+                    return invalid(format!("face {id}: an open face carries no wall thickness"));
+                }
             }
         }
         Ok(())
@@ -727,7 +740,11 @@ impl Measurements {
                     point,
                     face,
                     offset,
+                    offset_scale,
                 } => {
+                    if offset_scale.is_some() && offset.is_none() {
+                        return invalid(format!("{ctx}: offset_scale without an offset"));
+                    }
                     self.need_room_corner(point, &ctx)?;
                     self.need_face(face, &ctx)?;
                     if let Some(o) = offset {

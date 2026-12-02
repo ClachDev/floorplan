@@ -40,8 +40,8 @@ fn two_rooms() -> Value {
             "B_nw": [4.2, 0.0], "B_ne": [7.0, 0.1], "B_se": [7.2, 2.4], "B_sw": [4.0, 2.6]
         },
         "rooms": {
-            "a": {"name": "Room A", "floor": "main", "area_id": null, "corners": ["A_nw", "A_ne", "A_se", "A_sw"]},
-            "b": {"name": "Room B", "floor": "main", "area_id": null, "corners": ["B_nw", "B_ne", "B_se", "B_sw"]}
+            "a": {"name": "Room A", "floor": "main", "kind": "indoor", "area_id": null, "corners": ["A_nw", "A_ne", "A_se", "A_sw"]},
+            "b": {"name": "Room B", "floor": "main", "kind": "indoor", "area_id": null, "corners": ["B_nw", "B_ne", "B_se", "B_sw"]}
         },
         "faces": {
             "A_n": face("A_nw", "A_ne", "a", "t_ext", "exterior"),

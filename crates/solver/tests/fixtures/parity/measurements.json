@@ -7,7 +7,8 @@
   "sources": {
     "tape": {"kind": "tape", "date": "2026-09-16T14:46:17.909Z", "note": "phone survey form, saved as data/survey.json (deleted; see git history)"},
     "assumed": {"kind": "assumed", "note": "a typical value for the construction, not observed"},
-    "unknown": {"kind": "unknown", "note": "no reading yet"}
+    "unknown": {"kind": "unknown", "note": "no reading yet"},
+    "site": {"kind": "site", "note": "seen on site, not measured"}
   },
   "parameters": {
     "t_ext": {
@@ -88,18 +89,27 @@
     "W_se": [-7.428, 8.308],
     "W_sw": [-8.509, 8.308],
     "W_k": [-8.744, 7.545],
-    "W_w": [-9.496, 7.185]
+    "W_w": [-9.496, 7.185],
+    "Bal_ne": [-4.557, -0.42],
+    "Bal_se": [-4.557, 1.371],
+    "Bal_sk": [-7.0, 1.371],
+    "Bal_sw": [-9.674, 0.475],
+    "Bal_nw": [-9.132, -1.142],
+    "Bal_nk": [-6.977, -0.42]
+
   },
   "rooms": {
-    "living": {"name": "Living room", "floor": "main", "area_id": "living_room", "corners": ["L_nw", "L_ne", "L_se", "L_sw"]},
-    "office": {"name": "Office", "floor": "main", "area_id": "office", "corners": ["O_nw", "O_ne", "O_se", "O_sw"]},
-    "second": {"name": "Second bedroom", "floor": "main", "area_id": "guest_room", "corners": ["S_ne", "S_se", "S_s", "S_w", "S_nw"]},
-    "hall": {"name": "Hall", "floor": "main", "area_id": "hall", "corners": ["H_ne", "H_se", "H_cn", "H_cw", "H_sw", "H_w2", "H_w1", "H_nk"]},
-    "end_cupboard": {"name": "End cupboard", "floor": "main", "area_id": null, "corners": ["Y_ne", "Y_se", "Y_sw", "Y_nw"]},
-    "hall_cupboard": {"name": "Hall cupboard", "floor": "main", "area_id": null, "corners": ["C_nw", "C_ne", "C_se", "C_sw"]},
-    "bedroom": {"name": "Bedroom", "floor": "main", "area_id": "bedroom", "corners": ["B_nw", "B_ne", "B_se", "B_sw"]},
-    "kitchen": {"name": "Kitchen", "floor": "main", "area_id": "kitchen", "corners": ["K_nw", "K_ne", "K_se", "K_sw"]},
-    "bathroom": {"name": "Bathroom", "floor": "main", "area_id": "bathroom", "corners": ["W_nw", "W_ne", "W_se", "W_sw", "W_k", "W_w"]}
+    "living": {"name": "Living room", "floor": "main", "kind": "indoor", "area_id": "living_room", "corners": ["L_nw", "L_ne", "L_se", "L_sw"]},
+    "office": {"name": "Office", "floor": "main", "kind": "indoor", "area_id": "office", "corners": ["O_nw", "O_ne", "O_se", "O_sw"]},
+    "second": {"name": "Second bedroom", "floor": "main", "kind": "indoor", "area_id": "guest_room", "corners": ["S_ne", "S_se", "S_s", "S_w", "S_nw"]},
+    "hall": {"name": "Hall", "floor": "main", "kind": "indoor", "area_id": "hall", "corners": ["H_ne", "H_se", "H_cn", "H_cw", "H_sw", "H_w2", "H_w1", "H_nk"]},
+    "end_cupboard": {"name": "End cupboard", "floor": "main", "kind": "indoor", "area_id": null, "corners": ["Y_ne", "Y_se", "Y_sw", "Y_nw"]},
+    "hall_cupboard": {"name": "Hall cupboard", "floor": "main", "kind": "indoor", "area_id": null, "corners": ["C_nw", "C_ne", "C_se", "C_sw"]},
+    "bedroom": {"name": "Bedroom", "floor": "main", "kind": "indoor", "area_id": "bedroom", "corners": ["B_nw", "B_ne", "B_se", "B_sw"]},
+    "kitchen": {"name": "Kitchen", "floor": "main", "kind": "indoor", "area_id": "kitchen", "corners": ["K_nw", "K_ne", "K_se", "K_sw"]},
+    "bathroom": {"name": "Bathroom", "floor": "main", "kind": "indoor", "area_id": "bathroom", "corners": ["W_nw", "W_ne", "W_se", "W_sw", "W_k", "W_w"]},
+    "balcony": {"name": "Balcony", "floor": "main", "kind": "outdoor", "area_id": null, "corners": ["Bal_ne", "Bal_se", "Bal_sk", "Bal_sw", "Bal_nw", "Bal_nk"]}
+
   },
   "faces": {
     "L_n": {"from": "L_nw", "to": "L_ne", "room": "living", "thickness": "t_ext", "kind": "exterior"},
@@ -151,7 +161,14 @@
     "W_k": {"from": "W_w", "to": "W_k", "room": "bathroom", "thickness": "t_stair", "kind": "stair"},
     "W_sk": {"from": "W_k", "to": "W_sw", "room": "bathroom", "thickness": "t_stair", "kind": "stair"},
     "W_s": {"from": "W_sw", "to": "W_se", "room": "bathroom", "thickness": "t_ext", "kind": "exterior"},
-    "W_e": {"from": "W_se", "to": "W_ne", "room": "bathroom", "thickness": "t_int", "kind": "interior"}
+    "W_e": {"from": "W_se", "to": "W_ne", "room": "bathroom", "thickness": "t_int", "kind": "interior"},
+    "Bal_e": {"from": "Bal_ne", "to": "Bal_se", "room": "balcony", "thickness": null, "kind": "open", "note": "the living room's west wall"},
+    "Bal_s1": {"from": "Bal_se", "to": "Bal_sk", "room": "balcony", "thickness": null, "kind": "open", "note": "the office's front wall"},
+    "Bal_s2": {"from": "Bal_sk", "to": "Bal_sw", "room": "balcony", "thickness": null, "kind": "open", "note": "the second bedroom's front wall"},
+    "Bal_w": {"from": "Bal_sw", "to": "Bal_nw", "room": "balcony", "thickness": null, "kind": "open"},
+    "Bal_n2": {"from": "Bal_nw", "to": "Bal_nk", "room": "balcony", "thickness": null, "kind": "open"},
+    "Bal_n1": {"from": "Bal_nk", "to": "Bal_ne", "room": "balcony", "thickness": null, "kind": "open"}
+
   },
   "constraints": [
     {"kind": "horizontal", "face": "L_n", "basis": "observed", "source": "home_report_2020"},
@@ -232,7 +249,15 @@
       "basis": "candidate",
       "source": "home_report_2020",
       "note": "the end cupboard's hall-side wall looks in line with the second bedroom's west wall"
-    }
+    },
+    {"kind": "parallel_offset", "faces": ["L_w", "Bal_e"], "thickness": "t_ext", "basis": "observed", "source": "site", "note": "the balcony lies against the living room's west wall"},
+    {"kind": "parallel_offset", "faces": ["O_n", "Bal_s1"], "thickness": "t_ext", "basis": "observed", "source": "site", "note": "the balcony lies against the office's front wall"},
+    {"kind": "parallel_offset", "faces": ["S_n", "Bal_s2"], "thickness": "t_ext", "basis": "observed", "source": "site", "note": "the balcony lies against the second bedroom's front wall"},
+    {"kind": "parallel_offset", "faces": ["S_w", "Bal_w"], "thickness": "t_ext", "basis": "observed", "source": "site", "note": "the balcony's west edge runs on in line with the second bedroom's west wall"},
+    {"kind": "parallel_offset", "faces": ["L_n", "Bal_n1"], "thickness": "t_ext", "basis": "observed", "source": "site", "note": "the balcony's front edge is flush with the living room's front wall"},
+    {"kind": "angle", "face": "Bal_n2", "param": "alpha", "basis": "observed", "source": "site", "note": "the balcony's slanted front edge runs parallel to the second bedroom's front wall"},
+    {"kind": "point_on_face", "point": "Bal_nk", "face": "O_w", "offset": "t_int", "offset_scale": 0.5, "basis": "observed", "source": "site", "note": "the front edge kinks in line with the office/second-bedroom partition's centreline"}
+
   ],
   "dimensions": [
     {"kind": "length", "face": "L_n", "value": 4.137, "sigma": 0.01, "source": "tape", "note": "survey living.wall"},
@@ -541,9 +566,6 @@
       "note": "Mote lidar map of 2 Aug 2026, ~10 cm loop drift; segments fitted by lidar_lines.py, walls behind furniture left out"
     }
   },
-  "outdoor": [
-    {"id": "balcony", "kind": "balcony", "derived": "balcony"}
-  ],
   "unresolved": {
     "living.p1.kind": "Yes",
     "living.above_head": 30.4,

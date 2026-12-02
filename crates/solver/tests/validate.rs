@@ -146,6 +146,38 @@ fn a_false_flag_and_a_null_option_are_accepted() {
 }
 
 #[test]
+fn an_outdoor_face_is_open() {
+    rejects(
+        |v| v["faces"]["Bal_e"]["kind"] = "exterior".into(),
+        "face Bal_e: a face of outdoor room balcony must be open",
+    );
+}
+
+#[test]
+fn an_open_face_carries_no_wall() {
+    rejects(
+        |v| v["faces"]["Bal_w"]["thickness"] = "t_ext".into(),
+        "face Bal_w: an open face carries no wall thickness",
+    );
+}
+
+#[test]
+fn an_offset_scale_needs_an_offset() {
+    rejects(
+        |v| {
+            let c = v["constraints"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|c| c["offset_scale"].is_number())
+                .unwrap();
+            c.as_object_mut().unwrap().remove("offset");
+        },
+        "offset_scale without an offset",
+    );
+}
+
+#[test]
 fn an_angle_parameter_needs_degrees() {
     rejects(
         |v| {

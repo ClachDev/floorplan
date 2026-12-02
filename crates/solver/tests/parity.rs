@@ -14,6 +14,15 @@ fn f(v: &Value) -> f64 {
     v.as_f64().unwrap()
 }
 
+/// Entries that are not the balcony's: solver.py drew the balcony in code, with no corners or faces.
+fn indoor(v: &Value) -> usize {
+    v.as_object()
+        .unwrap()
+        .keys()
+        .filter(|k| !k.starts_with("Bal_"))
+        .count()
+}
+
 #[test]
 fn matches_solver_py() {
     let m = Measurements::from_json(MEASUREMENTS).unwrap();
@@ -22,7 +31,7 @@ fn matches_solver_py() {
     let want: Value = serde_json::from_str(EXPECTED).unwrap();
 
     let want_v = want["vertices"].as_object().unwrap();
-    assert_eq!(want_v.len(), got["vertices"].as_object().unwrap().len());
+    assert_eq!(want_v.len(), indoor(&got["vertices"]));
     for (id, p) in want_v {
         let q = &got["vertices"][id];
         for axis in 0..2 {
@@ -37,7 +46,7 @@ fn matches_solver_py() {
     assert!(d < 1e-6, "alpha differs by {d} rad");
 
     let want_e = want["edges"].as_object().unwrap();
-    assert_eq!(want_e.len(), got["edges"].as_object().unwrap().len());
+    assert_eq!(want_e.len(), indoor(&got["edges"]));
     for (id, e) in want_e {
         let g = &got["edges"][id];
         let d = (f(&e["sigma"]) - f(&g["sigma"])).abs();
@@ -67,18 +76,22 @@ fn matches_solver_py() {
         let d = (f(&r["area"]) - f(&got["rooms"][room]["area"])).abs();
         assert!(d < 1e-5, "area of {room} differs by {d}");
     }
-    let (wb, gb) = (
-        want["balcony"].as_array().unwrap(),
-        got["balcony"].as_array().unwrap(),
-    );
-    assert_eq!(wb.len(), gb.len());
-    for (p, q) in wb.iter().zip(gb) {
-        for axis in 0..2 {
-            assert!(
-                (f(&p[axis]) - f(&q[axis])).abs() < 1e-6,
-                "balcony point differs"
-            );
-        }
+    // solver.py derived the balcony in code and put its west edge on the second bedroom's west
+    // inner face line. The outdoor room puts it on the outer face, as the plan draws it, so its two
+    // west corners sit one t_ext further out along the slanted edges; the other four match. solver.py
+    // took the walls beside the balcony as exactly level or vertical, where the constraints follow
+    // their solved lines, so the corners match to 0.1 mm, not 1 um.
+    let want_b = want["balcony"].as_array().unwrap();
+    let got_b = got["outdoor"]["Balcony"]["poly"].as_array().unwrap();
+    let t_ext = f(&got["parameters"]["t_ext"]["value"]);
+    for (i, j) in [0, 5, 4, 3, 2, 1].into_iter().enumerate() {
+        let (p, q) = (&want_b[j], &got_b[i]);
+        let d = (f(&p[0]) - f(&q[0])).hypot(f(&p[1]) - f(&q[1]));
+        let expect = if j == 2 || j == 3 { t_ext } else { 0.0 };
+        assert!(
+            (d - expect).abs() < 1e-4,
+            "balcony corner {i} moved {d}, not {expect}"
+        );
     }
     assert!((f(&want["lidar_scale"]) - f(&got["lidar_scale"])).abs() < 1e-6);
     assert!((f(&want["lidar_phi_deg"]) - f(&got["lidar_phi_deg"])).abs() < 1e-4);
