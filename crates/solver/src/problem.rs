@@ -56,13 +56,14 @@ pub(crate) enum Kind {
     },
     /// `|p_b - p_a| - value`
     Length { a: usize, b: usize, value: f64 },
-    /// Distance of corner `q` from the line through `la`, `lb` (measured from `o`), less `off`.
+    /// Distance of the midpoint of corners `q` from the line through `la`, `lb` (measured from
+    /// `o`), less `off`. A single corner is given twice.
     Offset {
         la: usize,
         lb: usize,
         sign: Sign,
         o: usize,
-        q: usize,
+        q: [usize; 2],
         off: PVal,
     },
     /// Distance of corner `q` from a map segment carried into the plan by the map transform at `col`.
@@ -287,7 +288,7 @@ impl Problem {
             });
         }
 
-        let face_line = |f: &str, q: usize, sign: bool, off: PVal| {
+        let face_line = |f: &str, q: [usize; 2], sign: bool, off: PVal| {
             let fx = faces[f];
             let s = if sign {
                 Sign::Out { fwd: fx.fwd }
@@ -352,12 +353,18 @@ impl Problem {
                     thickness,
                 } => {
                     for q in [faces[fb].a, faces[fb].b] {
-                        push(face_line(fa, q, true, pval(thickness)), sigma(sig.offset));
+                        push(
+                            face_line(fa, [q, q], true, pval(thickness)),
+                            sigma(sig.offset),
+                        );
                     }
                 }
                 Relation::Collinear { faces: [fa, fb] } => {
                     for q in [faces[fb].a, faces[fb].b] {
-                        push(face_line(fa, q, true, PVal::Const(0.0)), sigma(sig.offset));
+                        push(
+                            face_line(fa, [q, q], true, PVal::Const(0.0)),
+                            sigma(sig.offset),
+                        );
                     }
                 }
                 Relation::PointOnFace {
@@ -367,7 +374,7 @@ impl Problem {
                 } => {
                     let off = offset.as_deref().map_or(PVal::Const(0.0), pval);
                     push(
-                        face_line(face, corners[point], true, off),
+                        face_line(face, [corners[point]; 2], true, off),
                         sigma(sig.offset),
                     );
                 }
@@ -393,17 +400,15 @@ impl Problem {
                     });
                 }
                 DimTarget::Distance { from, to } => {
-                    let qs = match faces.get(to) {
-                        Some(t) => vec![t.a, t.b],
-                        None => vec![corners[to]],
+                    let q = match faces.get(to) {
+                        Some(t) => [t.a, t.b],
+                        None => [corners[to]; 2],
                     };
-                    for q in qs {
-                        residuals.push(Residual {
-                            kind: face_line(from, q, false, PVal::Const(d.value)),
-                            sigma: s,
-                            origin: origin.clone(),
-                        });
-                    }
+                    residuals.push(Residual {
+                        kind: face_line(from, q, false, PVal::Const(d.value)),
+                        sigma: s,
+                        origin,
+                    });
                 }
             }
         }
@@ -596,7 +601,9 @@ fn eval_kind(k: &Kind, x: &[f64], g: &mut Vec<(usize, f64)>) -> f64 {
             q,
             off,
         } => {
-            let (pa, pb, po, pq) = (p(la), p(lb), p(o), p(q));
+            let (pa, pb, po) = (p(la), p(lb), p(o));
+            let (q0, q1) = (p(q[0]), p(q[1]));
+            let pq = [(q0[0] + q1[0]) / 2.0, (q0[1] + q1[1]) / 2.0];
             let d = [pb[0] - pa[0], pb[1] - pa[1]];
             let l = d[0].hypot(d[1]);
             let u = [d[0] / l, d[1] / l];
@@ -618,7 +625,9 @@ fn eval_kind(k: &Kind, x: &[f64], g: &mut Vec<(usize, f64)>) -> f64 {
             };
             push2(g, lb, [s * dd[0], s * dd[1]]);
             push2(g, la, [-s * dd[0], -s * dd[1]]);
-            push2(g, q, [s * nn[0], s * nn[1]]);
+            for qi in q {
+                push2(g, qi, [s * nn[0] / 2.0, s * nn[1] / 2.0]);
+            }
             push2(g, o, [-s * nn[0], -s * nn[1]]);
             if let PVal::Var(col) = off {
                 g.push((col, -1.0));
@@ -674,7 +683,7 @@ mod tests {
                 lb: 1,
                 sign: Sign::Out { fwd: true },
                 o: 0,
-                q: 2,
+                q: [2, 2],
                 off: PVal::Var(9),
             },
             Kind::Offset {
@@ -682,7 +691,7 @@ mod tests {
                 lb: 2,
                 sign: Sign::Abs,
                 o: 2,
-                q: 3,
+                q: [3, 0],
                 off: PVal::Const(0.4),
             },
             Kind::Segment {

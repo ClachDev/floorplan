@@ -1,5 +1,8 @@
 //! The original model (fixed wall thicknesses, one `L_w` face) against the `plan.json` that
 //! `solver.py` wrote for it. solver.py is in git history up to b5cefc7.
+//!
+//! solver.py fitted a face-to-face distance at both corners of the far face and reported it at
+//! the first. The fixture writes each such distance as one distance per corner.
 
 use floorplan_solver::{plan, solve, Measurements};
 use serde_json::Value;
@@ -52,7 +55,12 @@ fn matches_solver_py() {
     }
 
     for (k, v) in want["tape_residuals"].as_object().unwrap() {
-        let d = (f(v) - f(&got["tape_residuals"][k])).abs();
+        let key = match k.as_str() {
+            "L_n->O_n" => "L_n->O_nw",
+            "H_n->H_s2" => "H_n->H_cn",
+            k => k,
+        };
+        let d = (f(v) - f(&got["tape_residuals"][key])).abs();
         assert!(d < 1e-6, "tape residual {k} differs by {d}");
     }
     for (room, r) in want["rooms"].as_object().unwrap() {

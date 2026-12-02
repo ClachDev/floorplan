@@ -17,3 +17,9 @@ serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 [profile.release]
 codegen-units = 1
 lto = true
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.dev.package.floorplan-solver]
+opt-level = 2

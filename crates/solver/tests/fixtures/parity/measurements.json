@@ -243,7 +243,16 @@
     {
       "kind": "distance",
       "from": "L_n",
-      "to": "O_n",
+      "to": "O_nw",
+      "value": 1.79,
+      "sigma": 0.01,
+      "source": "tape",
+      "note": "survey living.return: balcony return: the office front face behind the living room front face"
+    },
+    {
+      "kind": "distance",
+      "from": "L_n",
+      "to": "O_ne",
       "value": 1.79,
       "sigma": 0.01,
       "source": "tape",
@@ -252,7 +261,16 @@
     {
       "kind": "distance",
       "from": "H_n",
-      "to": "H_s2",
+      "to": "H_cn",
+      "value": 1.008,
+      "sigma": 0.01,
+      "source": "tape",
+      "note": "survey interior.hall.width: hall width in the straight part"
+    },
+    {
+      "kind": "distance",
+      "from": "H_n",
+      "to": "H_se",
       "value": 1.008,
       "sigma": 0.01,
       "source": "tape",

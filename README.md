@@ -48,6 +48,10 @@ Lengths are in metres. The plan frame has x east and y south; `settings.origin.c
   parameter.
 - A parameter that a constraint uses is estimated, with a prior residual when it has `prior` and
   `sigma`. `fixed: true` holds it at the prior; an unused parameter stays at its prior.
+- Every length is an inside measure. A room's corners sit on its inner faces, so one point on a
+  wall's centreline is two or more room corners a wall thickness apart.
+- A `distance` runs from a face's line to a corner, or to the midpoint of another face. It fits as
+  one reading.
 - A plan image supplies the scaled length of every face with both corners picked and no taped
   length.
 
@@ -110,3 +114,7 @@ cargo run --release --example bench     # solve time
 - `tests/check.rs` runs `check()` on a synthetic two-room plan.
 - `tests/fit.rs` mirrors and turns rooms in the parity model's sketch: a mirrored room is rejected,
   a turned room folds and fails the fit.
+- `tests/ground_truth.rs` builds a three-room plan from wall centrelines and thicknesses and
+  measures its inner faces. Exact readings recover every corner, thickness and the slant to 1e-6,
+  starting from a sketch on the centrelines. Over 400 noisy surveys, every face length and
+  parameter errs by a mean within 0.25 sigma and spreads 0.85 to 1.15 of the reported sigma.
