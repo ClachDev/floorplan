@@ -572,8 +572,11 @@ export class FloorplanEditor extends LitElement {
     const doc = this._doc!;
     const plan = this._plan!;
     switch (this._tool) {
-      case "select":
-        return this.select(target, e.shiftKey);
+      case "select": {
+        // The two faces of a thin wall share pixels: take the one nearest the pointer.
+        const nearest = target?.kind === "face" ? this.nearestFace(this.toPlan(s)) : null;
+        return this.select(nearest ? { kind: "face", id: nearest } : target, e.shiftKey);
+      }
       case "room": {
         const anchor = this._points.at(-1)?.p ?? null;
         const hit = this.snapAt(s, e.altKey, anchor);
@@ -1654,6 +1657,9 @@ export class FloorplanEditor extends LitElement {
       )}
       <h3>Face grid</h3>
       <div class="muted">${this._gridFace ? `aligned to ${this._gridFace}` : "select a face, then choose Grid: face"}</div>
+      ${this._sel.faces[0] && this._sel.faces[0] !== this._gridFace
+        ? html`<button data-align-grid @click=${() => this.setGrid("face")}>Align to ${this._sel.faces[0]}</button>`
+        : nothing}
     </div>`;
   }
 
