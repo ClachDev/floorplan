@@ -1,9 +1,10 @@
-// Saves measurements.json through the dev server. Unsaved edits wait in localStorage until a
-// save succeeds, and are retried after a network loss.
+// Saves the measurements file through the dev server. A file that does not exist yet loads as a
+// new survey, and the first save creates it. Unsaved edits wait in localStorage until a save
+// succeeds, and are retried after a network loss.
 
-import type { Measurements } from "@floorplan/editor";
+import { commands, type Measurements } from "@floorplan/editor";
 
-export type SaveState = "loading" | "saved" | "pending" | "saving" | "offline" | "conflict" | "error";
+export type SaveState = "loading" | "new" | "saved" | "pending" | "saving" | "offline" | "conflict" | "error";
 
 export interface StoreOptions {
   url?: string;
@@ -17,16 +18,22 @@ export interface StoreOptions {
 
 interface Draft {
   doc: Measurements;
-  /** ETag of the file the edits were made on. */
+  /** ETag of the file the edits were made on; null for a file not created yet. */
   base: string | null;
 }
 
-const KEY = "floorplan-editor:unsaved";
+/** Unsaved edits are kept per file: the server names each file by a hash of its path. */
+const keyOf = (id: string) => `floorplan-editor:unsaved:${id}`;
 
 export class MeasurementsStore extends EventTarget {
   state: SaveState = "loading";
   message = "";
+  /** ETag of the file on the server; null while it does not exist. */
   etag: string | null = null;
+  /** The file's name, as the server reports it. */
+  file = "";
+  /** The file's identity, as the server reports it. */
+  private id = "";
   private doc: Measurements | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private inflight: Promise<void> | null = null;
@@ -53,7 +60,7 @@ export class MeasurementsStore extends EventTarget {
 
   private readDraft(): Draft | null {
     try {
-      const s = this.storage?.getItem(KEY);
+      const s = this.storage?.getItem(keyOf(this.id));
       return s ? (JSON.parse(s) as Draft) : null;
     } catch {
       return null;
@@ -62,14 +69,15 @@ export class MeasurementsStore extends EventTarget {
 
   private writeDraft(d: Draft | null): void {
     try {
-      if (d) this.storage?.setItem(KEY, JSON.stringify(d));
-      else this.storage?.removeItem(KEY);
+      if (d) this.storage?.setItem(keyOf(this.id), JSON.stringify(d));
+      else this.storage?.removeItem(keyOf(this.id));
     } catch {
       // Storage full or blocked: the edit still saves while the server is reachable.
     }
   }
 
-  /** The file, or the unsaved edits made on it. Edits made on an older file are a conflict. */
+  /** The file, or the unsaved edits made on it; a new survey when the file does not exist. Edits
+   * made on an older file are a conflict. */
   async load(): Promise<Measurements> {
     const { doc, etag } = await this.fetchFile();
     this.etag = etag;
@@ -85,13 +93,21 @@ export class MeasurementsStore extends EventTarget {
       this.set("conflict", "unsaved edits were made on an older file");
       return draft.doc;
     }
+    if (!doc) {
+      this.doc = commands.newSurvey();
+      this.set("new", "draw the first room to create it");
+      return this.doc;
+    }
     this.doc = doc;
     this.set("saved");
     return doc;
   }
 
-  private async fetchFile(): Promise<{ doc: Measurements; etag: string }> {
+  private async fetchFile(): Promise<{ doc: Measurements | null; etag: string | null }> {
     const res = await this.fetch(this.url, { cache: "no-store" });
+    this.file = res.headers.get("X-Floorplan-File") ?? this.file;
+    this.id = res.headers.get("X-Floorplan-Id") ?? this.id;
+    if (res.status === 404) return { doc: null, etag: null };
     if (!res.ok) throw new Error(`GET ${this.url}: ${res.status}`);
     return { doc: (await res.json()) as Measurements, etag: res.headers.get("ETag") ?? "*" };
   }
@@ -114,7 +130,7 @@ export class MeasurementsStore extends EventTarget {
   async save(): Promise<void> {
     if (this.timer) clearTimeout(this.timer), (this.timer = null);
     if (this.inflight) await this.inflight;
-    if (!this.doc || this.state === "conflict" || this.state === "saved") return;
+    if (!this.doc || this.state === "conflict" || this.state === "saved" || this.state === "new") return;
     this.inflight = this.put(this.doc).finally(() => (this.inflight = null));
     return this.inflight;
   }
@@ -125,7 +141,7 @@ export class MeasurementsStore extends EventTarget {
     try {
       res = await this.fetch(this.url, {
         method: "PUT",
-        headers: { "Content-Type": "application/json", "If-Match": this.etag ?? "*" },
+        headers: { "Content-Type": "application/json", ...(this.etag ? { "If-Match": this.etag } : { "If-None-Match": "*" }) },
         body: JSON.stringify(doc, null, 2) + "\n",
       });
     } catch {
@@ -133,8 +149,8 @@ export class MeasurementsStore extends EventTarget {
       this.schedule(this.retry);
       return;
     }
-    if (res.status === 409) {
-      this.set("conflict", "measurements.json changed on disk since it was loaded");
+    if (res.status === 409 || res.status === 412) {
+      this.set("conflict", `${this.file || "the file"} changed on disk since it was loaded`);
       return;
     }
     if (!res.ok) {
@@ -158,10 +174,10 @@ export class MeasurementsStore extends EventTarget {
     const { doc, etag } = await this.fetchFile();
     this.etag = etag;
     if (choice === "theirs" || !this.doc) {
-      this.doc = doc;
+      this.doc = doc ?? commands.newSurvey();
       this.writeDraft(null);
-      this.set("saved");
-      return doc;
+      this.set(doc ? "saved" : "new");
+      return this.doc;
     }
     this.writeDraft({ doc: this.doc, base: etag });
     this.set("pending");

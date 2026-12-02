@@ -147,3 +147,36 @@ export function solvedMap(doc: Measurements): [string, OccupancyMap] | null {
 export function formatCm(m: number, digits = 1): string {
   return `${(m * 100).toFixed(digits)}`;
 }
+
+const BLANK_FIT = { ok: true, cost: 0, residuals: 0, unknowns: 0, cost_per_dof: null, limit: 3, folded: [], worst: [] };
+
+/** The solve of a survey with no rooms: nothing placed. */
+export function blankPlan(): PlanJson {
+  return {
+    alpha_deg: null,
+    lidar_phi_deg: 0,
+    lidar_t: [0, 0],
+    lidar_scale: 1,
+    vertices: {},
+    edges: {},
+    walls_outer: {},
+    parameters: {},
+    fit: { ...BLANK_FIT },
+  };
+}
+
+/** The check of a survey with no rooms: nothing to measure yet. */
+export function blankReport(complete_sigma: number): CheckReport {
+  return {
+    complete: false,
+    fit: { ...BLANK_FIT },
+    threshold: complete_sigma,
+    counts: { measured: 0, derived: 0, assumed: 0, missing: 0, failing: 0 },
+    items: [],
+    failing: [],
+    readings: [],
+    unverified: [],
+    candidates: { stored: [], near_collinear: [] },
+    strained: [],
+  };
+}

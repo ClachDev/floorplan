@@ -218,3 +218,47 @@ describe("parameters and corners", () => {
     expect(() => cmd.removeParameter(doc, "t_int")).toThrow(/in use/);
   });
 });
+
+describe("a new survey", () => {
+  const square = (x: number, y: number, s = 4): [number, number][] => [
+    [x, y],
+    [x + s, y],
+    [x + s, y + s],
+    [x, y + s],
+  ];
+
+  it("starts blank, and its first room adds the floor, its origin and assumed parameters", () => {
+    const blank = cmd.newSurvey();
+    expect(cmd.isBlank(blank)).toBe(true);
+    const r = cmd.addRoom(blank, { points: square(3, 2) });
+    expect(cmd.isBlank(r.doc)).toBe(false);
+    expect(r.shift).toEqual([-3, -2]);
+    expect(r.doc.sketch[r.corners[0]]).toEqual([0, 0]);
+    const [floor] = Object.values(r.doc.floors);
+    expect(floor.origin.corner).toBe(r.corners[0]);
+    const thickness = r.doc.faces[r.faces[0]].thickness!;
+    for (const p of [thickness, floor.height]) expect(r.doc.parameters[p]).toMatchObject({ unit: "m", source: "assumed" });
+    expect(r.doc.sources.assumed.kind).toBe("assumed");
+    const plan = solved(r.doc);
+    expect(plan.vertices[r.corners[2]][0]).toBeCloseTo(4, 6);
+  });
+
+  it("gives later rooms the same floor and wall thickness, unshifted", () => {
+    const first = cmd.addRoom(cmd.newSurvey(), { points: square(0, 0) });
+    const second = cmd.addRoom(first.doc, { points: square(4.1, 0) });
+    expect(second.shift).toEqual([0, 0]);
+    expect(Object.keys(second.doc.floors)).toHaveLength(1);
+    expect(Object.keys(second.doc.parameters)).toHaveLength(2);
+    expect(second.doc.faces[second.faces[0]].thickness).toBe(first.doc.faces[first.faces[0]].thickness);
+    solved(second.doc);
+  });
+
+  it("takes the default thickness from the faces, not from a name", () => {
+    const doc = real();
+    const counts = new Map<string, number>();
+    for (const f of Object.values(doc.faces)) if (f.kind === "interior" && f.thickness) counts.set(f.thickness, (counts.get(f.thickness) ?? 0) + 1);
+    const most = [...counts].sort((a, b) => b[1] - a[1])[0][0];
+    expect(cmd.defaultThickness(doc)).toBe(most);
+    expect(cmd.defaultThickness(cmd.newSurvey())).toBeNull();
+  });
+});

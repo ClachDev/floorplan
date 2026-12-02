@@ -1,31 +1,36 @@
 import { describe, expect, it } from "vitest";
-import type { Measurements } from "@floorplan/editor";
+import { commands, type Measurements } from "@floorplan/editor";
 import { MeasurementsStore } from "../src/store.js";
 
 const doc = (n: number) => ({ units: "m", settings: { complete_sigma: n } }) as unknown as Measurements;
 
-/** An in-memory server: one file and its ETag, with If-Match checked on PUT. */
-function server(initial: Measurements) {
-  let body = JSON.stringify(initial);
+/** An in-memory server: one file and its ETag, with If-Match checked on PUT. With no initial
+ * document the file does not exist until a PUT with If-None-Match: * creates it. */
+function server(initial: Measurements | null, id = "a") {
+  let body: string | null = initial && JSON.stringify(initial);
   let version = 1;
   const puts: { ifMatch: string; body: string }[] = [];
   let down = false;
   const f = async (_url: string | URL | Request, init?: RequestInit): Promise<Response> => {
     if (down) throw new TypeError("network down");
     if (init?.method === "PUT") {
-      const ifMatch = (init.headers as Record<string, string>)["If-Match"];
+      const headers = init.headers as Record<string, string>;
+      const ifMatch = headers["If-Match"] ?? (headers["If-None-Match"] ? `none-match:${headers["If-None-Match"]}` : "");
       puts.push({ ifMatch, body: init.body as string });
-      if (ifMatch !== `"v${version}"`) return new Response(JSON.stringify({ error: "changed" }), { status: 409 });
+      if (ifMatch === "none-match:*") {
+        if (body !== null) return new Response(JSON.stringify({ error: "exists" }), { status: 412 });
+      } else if (body === null || ifMatch !== `"v${version}"`) return new Response(JSON.stringify({ error: "changed" }), { status: 409 });
       body = init.body as string;
       version++;
       return new Response(JSON.stringify({ etag: `"v${version}"` }), { status: 200, headers: { ETag: `"v${version}"` } });
     }
-    return new Response(body, { status: 200, headers: { ETag: `"v${version}"` } });
+    if (body === null) return new Response('{"error":"missing"}', { status: 404, headers: { "X-Floorplan-File": "home.json", "X-Floorplan-Id": id } });
+    return new Response(body, { status: 200, headers: { ETag: `"v${version}"`, "X-Floorplan-File": "home.json", "X-Floorplan-Id": id } });
   };
   return {
     fetch: f as typeof fetch,
     puts,
-    current: () => JSON.parse(body) as Measurements,
+    current: () => JSON.parse(body!) as Measurements,
     /** Someone else writes the file. */
     external(d: Measurements) {
       body = JSON.stringify(d);
@@ -46,6 +51,41 @@ const opts = (s: ReturnType<typeof server>, storage = memoryStorage()) => ({ fet
 const settle = () => new Promise((r) => setTimeout(r, 30));
 
 describe("saving", () => {
+  it("keeps unsaved edits apart per file", async () => {
+    const storage = memoryStorage();
+    const a = server(null, "a");
+    a.setDown(false);
+    const first = new MeasurementsStore({ ...opts(a, storage), retry: 60_000 });
+    await first.load();
+    a.setDown(true);
+    first.change(doc(7));
+    await settle();
+    expect(first.state).toBe("offline");
+    const other = new MeasurementsStore(opts(server(null, "b"), storage));
+    expect(await other.load()).toEqual(commands.newSurvey());
+    expect(other.state).toBe("new");
+    a.setDown(false);
+    const again = new MeasurementsStore({ ...opts(a, storage), retry: 60_000 });
+    expect(await again.load()).toEqual(doc(7));
+  });
+
+  it("loads a missing file as a new survey and creates it on the first edit", async () => {
+    const s = server(null);
+    const store = new MeasurementsStore(opts(s));
+    expect(await store.load()).toEqual(commands.newSurvey());
+    expect([store.state, store.file, store.etag]).toEqual(["new", "home.json", null]);
+    await store.save();
+    expect(s.puts).toHaveLength(0);
+    store.change(doc(2));
+    await settle();
+    expect(s.puts[0].ifMatch).toBe("none-match:*");
+    expect(store.state).toBe("saved");
+    expect(s.current()).toEqual(doc(2));
+    store.change(doc(3));
+    await settle();
+    expect(s.puts[1].ifMatch).toBe('"v2"');
+  });
+
   it("saves an edit with the ETag it loaded", async () => {
     const s = server(doc(1));
     const store = new MeasurementsStore(opts(s));
@@ -122,7 +162,7 @@ describe("saving", () => {
     await settle();
     expect(reloaded.state).toBe("saved");
 
-    storage.setItem("floorplan-editor:unsaved", JSON.stringify({ doc: doc(5), base: '"v1"' }));
+    storage.setItem("floorplan-editor:unsaved:a", JSON.stringify({ doc: doc(5), base: '"v1"' }));
     const stale = new MeasurementsStore(opts(s, storage));
     expect(await stale.load()).toEqual(doc(5));
     expect(stale.state).toBe("conflict");
