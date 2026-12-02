@@ -1,4 +1,4 @@
-//! Types for `data/measurements.json`.
+//! Types for a home's `measurements.json`.
 
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
@@ -159,6 +159,9 @@ pub struct Parameter {
     /// Held at `prior` instead of estimated.
     #[serde(default, skip_serializing_if = "is_false")]
     pub fixed: bool,
+    /// When `prior` was read, ISO 8601.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub date: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
 }
@@ -319,6 +322,9 @@ pub struct Dimension {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sigma: Option<f64>,
     pub source: String,
+    /// When the reading was taken, ISO 8601.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub date: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
 }
@@ -388,6 +394,9 @@ pub struct Field {
     pub source: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sigma: Option<f64>,
+    /// When `value` was read, ISO 8601.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub date: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
 }
@@ -459,17 +468,46 @@ pub struct StatedArea {
 pub enum Axis {
     X,
     Y,
+    /// One scale for both axes, from the straight distance between the two points.
+    Both,
 }
 
-/// Pixels per metre along one image axis: the picked span from `from` to `to` is `m` metres.
+/// Pixels per metre along one image axis: the span between two points is `m` metres. The points
+/// are the picks of corners `from` and `to`, or two pixels in `points`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ScaleAnchor {
     pub axis: Axis,
-    pub from: String,
-    pub to: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub points: Option<[[f64; 2]; 2]>,
     pub m: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+}
+
+impl ScaleAnchor {
+    /// The two pixels the anchor spans; `None` when a corner it names has no pick.
+    pub fn span(&self, picks: &IndexMap<String, [f64; 2]>) -> Option<[[f64; 2]; 2]> {
+        match (&self.points, &self.from, &self.to) {
+            (Some(p), None, None) => Some(*p),
+            (None, Some(a), Some(b)) => Some([*picks.get(a)?, *picks.get(b)?]),
+            _ => None,
+        }
+    }
+
+    /// Pixels per metre along `axis`.
+    pub fn pixels_per_metre(&self, picks: &IndexMap<String, [f64; 2]>) -> Option<f64> {
+        let [a, b] = self.span(picks)?;
+        let d = match self.axis {
+            Axis::X => (b[0] - a[0]).abs(),
+            Axis::Y => (b[1] - a[1]).abs(),
+            Axis::Both => (b[0] - a[0]).hypot(b[1] - a[1]),
+        };
+        Some(d / self.m)
+    }
 }
 
 /// The corner whose pick maps to the plan origin.
@@ -813,20 +851,37 @@ impl Measurements {
             let ctx = format!("reference {id}");
             match r {
                 Reference::PlanImage(p) => {
-                    for axis in [Axis::X, Axis::Y] {
-                        let n = p.scale.iter().filter(|a| a.axis == axis).count();
-                        if n != 1 {
-                            return invalid(format!(
-                                "{ctx}: needs one {axis:?} scale anchor, has {n}"
-                            ));
-                        }
+                    let n = |axis| p.scale.iter().filter(|a| a.axis == axis).count();
+                    let (x, y, both) = (n(Axis::X), n(Axis::Y), n(Axis::Both));
+                    if !matches!((x, y, both), (1, 1, 0) | (0, 0, 1)) {
+                        return invalid(format!(
+                            "{ctx}: needs one x and one y scale anchor, or one for both axes; \
+                             has {x} x, {y} y, {both} both"
+                        ));
                     }
                     if let Some(a) = p.scale.iter().find(|a| !a.m.is_finite() || a.m <= 0.0) {
                         return invalid(format!("{ctx}: scale anchor of {} m", a.m));
                     }
-                    for c in p.scale.iter().flat_map(|a| [&a.from, &a.to]) {
-                        if !p.corners.contains_key(c) {
-                            return invalid(format!("{ctx}: scale corner {c} has no pick"));
+                    for a in &p.scale {
+                        match (&a.points, &a.from, &a.to) {
+                            (Some(_), None, None) => {}
+                            (None, Some(f), Some(t)) => {
+                                for c in [f, t] {
+                                    if !p.corners.contains_key(c) {
+                                        return invalid(format!(
+                                            "{ctx}: scale corner {c} has no pick"
+                                        ));
+                                    }
+                                }
+                            }
+                            _ => {
+                                return invalid(format!(
+                                    "{ctx}: a scale anchor gives either from and to, or points"
+                                ))
+                            }
+                        }
+                        if a.pixels_per_metre(&p.corners) == Some(0.0) {
+                            return invalid(format!("{ctx}: a scale anchor spans no pixels"));
                         }
                     }
                     if !p.corners.contains_key(&p.origin.corner) {

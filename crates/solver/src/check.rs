@@ -16,13 +16,10 @@ use serde::Serialize;
 pub use crate::fit::Strained;
 use crate::fit::{fit, strain, Fit};
 use crate::model::*;
-use crate::problem::SolveOptions;
+use crate::problem::{SolveOptions, SKETCH_SIGMA};
 use crate::solve::{solve, solve_with, Solution};
 use crate::Error;
 
-/// Sigma of the corner prior in the check solve, metres. Its information (1 per m^2) is negligible
-/// against the threshold's (400 per m^2 at 5 cm).
-pub const CORNER_PRIOR_SIGMA: f64 = 1.0;
 /// Residuals at or over this many sigma are listed as strained.
 pub const STRAIN: f64 = 2.0;
 /// Faces whose lines are this close (metres) and parallel within `PARALLEL_DEG` are near-collinear.
@@ -233,7 +230,8 @@ pub fn check(m: &Measurements) -> Result<CheckReport, Error> {
     }
     let opt = SolveOptions {
         plan_image_lengths: false,
-        sketch_sigma: Some(CORNER_PRIOR_SIGMA),
+        sketch_sigma: Some(SKETCH_SIGMA),
+        ..SolveOptions::default()
     };
     let sol = solve_with(&start, &opt)?;
     Ok(report(m, &sol, &full))

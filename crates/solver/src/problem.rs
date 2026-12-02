@@ -93,6 +93,8 @@ pub enum ResidualOrigin {
     },
     Prior(String),
     Sketch(String),
+    /// A corner held at a point while the editor drags it.
+    Pin(String),
 }
 
 #[derive(Clone, Debug)]
@@ -102,6 +104,10 @@ pub(crate) struct Residual {
     pub origin: ResidualOrigin,
 }
 
+/// Sigma of the prior that holds a corner at its sketch position, metres. Its information
+/// (1 per m^2) is negligible against a 5 cm reading's (400 per m^2).
+pub const SKETCH_SIGMA: f64 = 1.0;
+
 /// Which evidence goes into a solve.
 #[derive(Clone, Debug)]
 pub struct SolveOptions {
@@ -110,6 +116,20 @@ pub struct SolveOptions {
     /// Hold every corner near its sketch position at this sigma, so that unmeasured directions
     /// stay finite instead of singular.
     pub sketch_sigma: Option<f64>,
+    /// Hold at its sketch position, at this sigma, each corner the evidence leaves undetermined.
+    /// Without it, such a corner can run off: one held only by direction constraints slides along
+    /// its face, because lengthening a face shrinks any tilt residual on it.
+    pub loose_sigma: Option<f64>,
+    /// Corners held at a point, each at its own sigma.
+    pub pins: Vec<Pin>,
+}
+
+/// A corner held at `at`, metres, with sigma `sigma`.
+#[derive(Clone, Debug, serde::Deserialize)]
+pub struct Pin {
+    pub corner: String,
+    pub at: [f64; 2],
+    pub sigma: f64,
 }
 
 impl Default for SolveOptions {
@@ -117,6 +137,8 @@ impl Default for SolveOptions {
         SolveOptions {
             plan_image_lengths: true,
             sketch_sigma: None,
+            loose_sigma: Some(SKETCH_SIGMA),
+            pins: Vec::new(),
         }
     }
 }
@@ -164,10 +186,11 @@ pub(crate) fn image_metres(p: &PlanImage) -> IndexMap<String, [f64; 2]> {
     let mut sx = 1.0;
     let mut sy = 1.0;
     for a in &p.scale {
-        let (pa, pb) = (p.corners[&a.from], p.corners[&a.to]);
+        let k = a.pixels_per_metre(&p.corners).unwrap_or(1.0);
         match a.axis {
-            Axis::X => sx = (pb[0] - pa[0]).abs() / a.m,
-            Axis::Y => sy = (pb[1] - pa[1]).abs() / a.m,
+            Axis::X => sx = k,
+            Axis::Y => sy = k,
+            Axis::Both => (sx, sy) = (k, k),
         }
     }
     let o = p.corners[&p.origin.corner];
@@ -312,8 +335,12 @@ impl Problem {
         p.add_references(m, opt, &taped);
         p.add_priors(m);
         if let Some(s) = opt.sketch_sigma {
-            p.add_sketch(m, s);
+            p.add_sketch(m, s, |_| true);
+        } else if let Some(s) = opt.loose_sigma {
+            let loose = p.loose_corners(s);
+            p.add_sketch(m, s, |i| loose.contains(&i));
         }
+        p.add_pins(&opt.pins)?;
         Ok(p)
     }
 
@@ -544,9 +571,58 @@ impl Problem {
         }
     }
 
-    fn add_sketch(&mut self, m: &Measurements, sigma: f64) {
-        let corners: Vec<(String, usize)> =
-            self.corners.iter().map(|(c, &i)| (c.clone(), i)).collect();
+    fn add_pins(&mut self, pins: &[Pin]) -> Result<(), Error> {
+        for pin in pins {
+            let Some(&i) = self.corners.get(&pin.corner) else {
+                return Err(Error::Model(format!(
+                    "pin: corner {} is in no room",
+                    pin.corner
+                )));
+            };
+            if pin.sigma.is_nan() || pin.sigma <= 0.0 {
+                return Err(Error::Model(format!(
+                    "pin {}: sigma must be positive",
+                    pin.corner
+                )));
+            }
+            for axis in 0..2 {
+                let kind = Kind::Fix {
+                    col: 2 * i + axis,
+                    value: pin.at[axis],
+                };
+                self.push(kind, pin.sigma, ResidualOrigin::Pin(pin.corner.clone()));
+            }
+        }
+        Ok(())
+    }
+
+    /// Corners the evidence holds, at the starting point, no better than a sketch prior of
+    /// `sigma` would. A ridge of 1e-6 per m^2 keeps the information matrix invertible; a direction
+    /// nothing measures then reads a variance near 1e6 m^2.
+    fn loose_corners(&self, sigma: f64) -> Vec<usize> {
+        let mut r = Vec::new();
+        let mut jac = Jac::default();
+        self.eval(&self.x0, &mut r, Some(&mut jac));
+        let (a, _) = crate::solve::normal_equations(&jac, &r, self.n);
+        let n = a.nrows();
+        let cov = crate::solve::covariance(a + nalgebra::DMatrix::identity(n, n) * 1e-6);
+        let mut out: Vec<usize> = self
+            .corners
+            .values()
+            .copied()
+            .filter(|&i| cov[(2 * i, 2 * i)].max(cov[(2 * i + 1, 2 * i + 1)]) > sigma * sigma)
+            .collect();
+        out.sort_unstable();
+        out
+    }
+
+    fn add_sketch(&mut self, m: &Measurements, sigma: f64, held: impl Fn(usize) -> bool) {
+        let corners: Vec<(String, usize)> = self
+            .corners
+            .iter()
+            .filter(|&(_, &i)| held(i))
+            .map(|(c, &i)| (c.clone(), i))
+            .collect();
         for (c, i) in corners {
             for axis in 0..2 {
                 let kind = Kind::Fix {

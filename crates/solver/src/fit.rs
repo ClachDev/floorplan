@@ -64,15 +64,15 @@ pub(crate) fn origin_label(m: &Measurements, o: &ResidualOrigin) -> String {
         }
         ResidualOrigin::Prior(p) => format!("parameter {p}: prior"),
         ResidualOrigin::Sketch(c) => format!("sketch {c}"),
+        ResidualOrigin::Pin(c) => format!("pin {c}"),
     }
 }
 
-/// Every piece of evidence by its root mean square residual, worst first. Sketch priors are left
-/// out.
+/// Every piece of evidence by its root mean square residual, worst first.
 pub(crate) fn strain(m: &Measurements, sol: &Solution) -> Vec<Strained> {
     let mut by_origin: IndexMap<String, (f64, usize)> = IndexMap::new();
     for (o, r) in sol.residual_origins() {
-        if matches!(o, ResidualOrigin::Sketch(_)) {
+        if !is_evidence(o) {
             continue;
         }
         let e = by_origin.entry(origin_label(m, o)).or_insert((0.0, 0));
@@ -90,10 +90,19 @@ pub(crate) fn strain(m: &Measurements, sol: &Solution) -> Vec<Strained> {
     out
 }
 
+/// Sketch priors and drag pins hold the solve in place; they are not evidence, so the fit leaves
+/// them out of its cost and its residual count.
+fn is_evidence(o: &ResidualOrigin) -> bool {
+    !matches!(o, ResidualOrigin::Sketch(_) | ResidualOrigin::Pin(_))
+}
+
 pub fn fit(m: &Measurements, sol: &Solution) -> Fit {
-    let residuals = sol.residuals.len();
+    let (residuals, cost) = sol
+        .residual_origins()
+        .filter(|(o, _)| is_evidence(o))
+        .fold((0, 0.0), |(n, c), (_, r)| (n + 1, c + r * r));
     let unknowns = sol.unknowns();
-    let cost_per_dof = (residuals > unknowns).then(|| sol.cost / (residuals - unknowns) as f64);
+    let cost_per_dof = (residuals > unknowns).then(|| cost / (residuals - unknowns) as f64);
     let folded: Vec<String> = m
         .rooms
         .iter()
@@ -105,7 +114,7 @@ pub fn fit(m: &Measurements, sol: &Solution) -> Fit {
         .collect();
     Fit {
         ok: folded.is_empty() && cost_per_dof.is_none_or(|c| c <= COST_LIMIT),
-        cost: sol.cost,
+        cost,
         residuals,
         unknowns,
         cost_per_dof,
