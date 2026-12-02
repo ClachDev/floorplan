@@ -91,6 +91,32 @@ fn a_zero_scale_anchor_is_rejected() {
 }
 
 #[test]
+fn a_source_must_be_defined() {
+    rejects(
+        |v| v["parameters"]["t_ext"]["source"] = "tap".into(),
+        "parameter t_ext: source tap is neither in sources nor a reference",
+    );
+}
+
+#[test]
+fn an_opening_field_needs_a_param_or_a_source() {
+    rejects(
+        |v| {
+            v["openings"][0]["width"]
+                .as_object_mut()
+                .unwrap()
+                .remove("source");
+        },
+        "give either param or source",
+    );
+}
+
+#[test]
+fn units_other_than_metres_are_rejected() {
+    rejects(|v| v["units"] = "ft".into(), "unknown variant `ft`");
+}
+
+#[test]
 fn an_angle_parameter_needs_degrees() {
     rejects(
         |v| {

@@ -170,14 +170,6 @@ fn relation_ref(i: usize, c: &Constraint) -> RelationRef {
     }
 }
 
-fn is_reference_of_kind(m: &Measurements, source: &str, plan: bool) -> bool {
-    match m.references.get(source) {
-        Some(Reference::PlanImage(_)) => plan,
-        Some(Reference::OccupancyMap(_)) => !plan,
-        None => false,
-    }
-}
-
 /// A solved quantity: gradient in the unknowns and the factor that turns its sigma into metres
 /// for the threshold.
 struct Solved {
@@ -308,7 +300,12 @@ fn report(m: &Measurements, sol: &Solution, full: &Solution) -> CheckReport {
         .iter()
         .enumerate()
         .filter(|(_, c)| c.basis != Basis::Candidate)
-        .filter(|(_, c)| c.source == "sketch" || is_reference_of_kind(m, &c.source, true))
+        .filter(|(_, c)| {
+            matches!(
+                m.evidence(&c.source),
+                Some(Evidence::Source(SourceKind::Sketch) | Evidence::PlanImage)
+            )
+        })
         .map(|(i, c)| relation_ref(i, c))
         .collect();
     let stored: Vec<RelationRef> = m
@@ -351,20 +348,22 @@ fn face_items(
     solved: &mut Vec<Solved>,
 ) {
     let tape = m.tape_sigma();
-    let taped: Vec<(&str, f64)> = m
+    let taped: Vec<(&str, f64, &str)> = m
         .dimensions
         .iter()
         .filter_map(|d| match &d.target {
-            DimTarget::Length { face } => Some((face.as_str(), d.sigma.unwrap_or(tape))),
+            DimTarget::Length { face } => {
+                Some((face.as_str(), d.sigma.unwrap_or(tape), d.source.as_str()))
+            }
             _ => None,
         })
         .collect();
     for id in m.faces.keys() {
         let (len, g) = sol.face_length(id).unwrap();
         let sigma = sol.sigma(&g);
-        let tape_sigma = taped.iter().find(|(f, _)| f == id).map(|t| t.1);
-        let (class, source) = match tape_sigma {
-            Some(s) if s <= thr => (Class::Measured, Some("tape".to_string())),
+        let reading = taped.iter().find(|t| t.0 == id);
+        let (class, source) = match reading {
+            Some(&(_, s, src)) if s <= thr => (Class::Measured, Some(src.to_string())),
             _ if sigma <= thr => (Class::Derived, None),
             _ => (Class::Missing, None),
         };
@@ -399,15 +398,26 @@ fn angle_reach<'m>(m: &'m Measurements, sol: &Solution) -> HashMap<&'m str, f64>
 
 /// A parameter is measured when its prior comes from a reading within the threshold, derived
 /// when its solved sigma is, and assumed when declared so. `reach` turns an angle into metres.
-fn parameter_class(p: &Parameter, is_ref: bool, post: Option<f64>, reach: f64, thr: f64) -> Class {
+fn parameter_class(
+    p: &Parameter,
+    evidence: Option<Evidence>,
+    post: Option<f64>,
+    reach: f64,
+    thr: f64,
+) -> Class {
     let k = p.scale();
     let prior_sigma = if p.fixed { Some(0.0) } else { p.sigma };
-    if p.source == "assumed" {
+    let read = matches!(
+        evidence,
+        Some(
+            Evidence::Source(SourceKind::Tape | SourceKind::Site)
+                | Evidence::PlanImage
+                | Evidence::OccupancyMap
+        )
+    );
+    if evidence == Some(Evidence::Source(SourceKind::Assumed)) {
         Class::Assumed
-    } else if (p.source == "tape" || p.source == "site" || is_ref)
-        && p.prior.is_some()
-        && prior_sigma.is_some_and(|s| s * k * reach <= thr)
-    {
+    } else if read && p.prior.is_some() && prior_sigma.is_some_and(|s| s * k * reach <= thr) {
         Class::Measured
     } else if post.is_some_and(|s| s * k * reach <= thr) {
         Class::Derived
@@ -439,8 +449,7 @@ fn parameter_items(
             _ => None,
         };
         let post = col.map(|col| sol.cov[(col, col)].max(0.0).sqrt() / k);
-        let is_ref = m.references.contains_key(&p.source);
-        let class = parameter_class(p, is_ref, post, reach, thr);
+        let class = parameter_class(p, m.evidence(&p.source), post, reach, thr);
         if let Some(col) = col {
             if class == Class::Assumed {
                 assumed.push((items.len(), col));
@@ -527,14 +536,17 @@ fn opening_items(m: &Measurements, thr: f64, items: &mut Vec<Item>) {
                     ..Item::new(ItemKind::OpeningField, &o.id, Some(field), class)
                 }
             } else {
-                let src = fv.source.clone().unwrap_or_else(|| "unknown".into());
-                let s = fv.sigma.or_else(|| match src.as_str() {
-                    "tape" | "site" => Some(tape),
-                    other => m.references.get(other).map(Reference::sigma),
+                let src = fv.source.clone().unwrap();
+                let evidence = m.evidence(&src);
+                let s = fv.sigma.or_else(|| match evidence {
+                    Some(Evidence::Source(SourceKind::Tape | SourceKind::Site)) => Some(tape),
+                    _ => m.references.get(&src).map(Reference::sigma),
                 });
-                let class = if fv.value.is_none() || src == "unknown" {
+                let class = if fv.value.is_none()
+                    || evidence == Some(Evidence::Source(SourceKind::Unknown))
+                {
                     Class::Missing
-                } else if src == "assumed" {
+                } else if evidence == Some(Evidence::Source(SourceKind::Assumed)) {
                     Class::Assumed
                 } else if s.is_some_and(|s| s <= thr) {
                     Class::Measured

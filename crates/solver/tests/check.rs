@@ -23,6 +23,10 @@ fn two_rooms() -> Value {
     json!({
         "units": "m",
         "settings": {"complete_sigma": 0.05},
+        "sources": {
+            "tape": {"kind": "tape"}, "site": {"kind": "site"},
+            "assumed": {"kind": "assumed"}, "unknown": {"kind": "unknown"}
+        },
         "parameters": {
             "t_ext": {"prior": 0.3, "sigma": 0.005, "source": "tape"},
             "t_int": {"prior": 0.1, "sigma": 0.005, "source": "tape"},

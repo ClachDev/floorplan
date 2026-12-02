@@ -10,10 +10,11 @@ fn is_false(b: &bool) -> bool {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Measurements {
-    pub units: String,
+    pub units: Units,
     pub settings: Settings,
-    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
-    pub provenance: IndexMap<String, Value>,
+    /// Where readings come from, apart from the references. Every `source` in the file names an
+    /// entry here or a reference.
+    pub sources: IndexMap<String, Source>,
     pub parameters: IndexMap<String, Parameter>,
     /// Storeys of the building. The solve handles one floor.
     pub floors: IndexMap<String, Floor>,
@@ -32,6 +33,46 @@ pub struct Measurements {
     pub outdoor: Vec<Outdoor>,
     #[serde(default)]
     pub unresolved: IndexMap<String, Value>,
+}
+
+/// Length unit of every coordinate and reading. Only metres.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Units {
+    #[serde(rename = "m")]
+    M,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceKind {
+    /// Read off a tape or laser measure.
+    Tape,
+    /// Observed on site without a reading, such as a wall that is plainly square.
+    Site,
+    /// A typical value, not observed.
+    Assumed,
+    /// No reading yet.
+    Unknown,
+    /// Taken from the sketch.
+    Sketch,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Source {
+    pub kind: SourceKind,
+    /// When the readings were taken or saved, ISO 8601.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub date: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// What a `source` id names: an entry in `sources`, or a reference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Evidence {
+    Source(SourceKind),
+    PlanImage,
+    OccupancyMap,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -352,14 +393,38 @@ impl Reference {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PlanImage {
     pub image: String,
+    /// The rendition of `image` the picks are in; the image itself when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub frame: Option<Value>,
+    pub frame: Option<ImageFrame>,
     pub sigma: f64,
     pub scale: Vec<ScaleAnchor>,
     pub origin: ImageOrigin,
     pub corners: IndexMap<String, [f64; 2]>,
+    /// Room areas the drawing states, m², by room id.
     #[serde(default)]
     pub areas: IndexMap<String, f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stated_area: Option<StatedArea>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// The image turned clockwise by `rotate_deg`, then resized to `width` × `height` pixels.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImageFrame {
+    pub width: f64,
+    pub height: f64,
+    #[serde(default)]
+    pub rotate_deg: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// Gross floor areas the document states, m².
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StatedArea {
+    pub internal: f64,
+    pub external: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
 }
@@ -397,8 +462,6 @@ pub struct OccupancyMap {
     pub yaml: Option<String>,
     pub resolution: f64,
     pub sigma: f64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub frame: Option<Value>,
     pub initial: MapInitial,
     #[serde(default)]
     pub segments: Vec<Segment>,
@@ -417,6 +480,8 @@ pub struct MapInitial {
     pub note: Option<String>,
 }
 
+/// A wall segment in map metres: x is the pixel column times `resolution`, y the row times
+/// `resolution`, so y runs down the image.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Segment {
     pub face: String,
@@ -445,6 +510,16 @@ impl Measurements {
         self.settings.sigma.tape
     }
 
+    /// What the source id names; `None` when it names nothing.
+    pub fn evidence(&self, id: &str) -> Option<Evidence> {
+        match (self.sources.get(id), self.references.get(id)) {
+            (Some(s), _) => Some(Evidence::Source(s.kind)),
+            (None, Some(Reference::PlanImage(_))) => Some(Evidence::PlanImage),
+            (None, Some(Reference::OccupancyMap(_))) => Some(Evidence::OccupancyMap),
+            (None, None) => None,
+        }
+    }
+
     /// Checks that every id the file uses is defined.
     pub fn validate(&self) -> Result<(), crate::Error> {
         self.validate_rooms()?;
@@ -453,7 +528,51 @@ impl Measurements {
         self.validate_constraints()?;
         self.validate_dimensions()?;
         self.validate_openings()?;
-        self.validate_references()
+        self.validate_references()?;
+        self.validate_sources()
+    }
+
+    fn need_source(&self, id: &str, ctx: &str) -> Result<(), crate::Error> {
+        match self.evidence(id) {
+            Some(_) => Ok(()),
+            None => invalid(format!(
+                "{ctx}: source {id} is neither in sources nor a reference"
+            )),
+        }
+    }
+
+    /// Every `source` names a source or a reference, and no id is both.
+    fn validate_sources(&self) -> Result<(), crate::Error> {
+        if let Some(id) = self
+            .sources
+            .keys()
+            .find(|id| self.references.contains_key(*id))
+        {
+            return invalid(format!("source {id} is also a reference"));
+        }
+        for (name, p) in &self.parameters {
+            self.need_source(&p.source, &format!("parameter {name}"))?;
+        }
+        for (i, c) in self.constraints.iter().enumerate() {
+            self.need_source(&c.source, &format!("constraint {i}"))?;
+        }
+        for (i, d) in self.dimensions.iter().enumerate() {
+            self.need_source(&d.source, &format!("dimension {i}"))?;
+        }
+        for o in &self.openings {
+            for (field, f) in o.fields() {
+                let ctx = format!("opening {}.{field}", o.id);
+                match (&f.param, &f.source) {
+                    (Some(_), None) => {}
+                    (None, Some(s)) => self.need_source(s, &ctx)?,
+                    _ => return invalid(format!("{ctx}: give either param or source")),
+                }
+            }
+            if let Some(t) = &o.swing {
+                self.need_source(&t.source, &format!("opening {}.swing", o.id))?;
+            }
+        }
+        Ok(())
     }
 
     fn need_corner(&self, c: &str, ctx: &str) -> Result<(), crate::Error> {

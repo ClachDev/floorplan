@@ -323,7 +323,10 @@ fn measurements(s: &Survey, mut rng: Option<&mut Rng>) -> Measurements {
         settings["sigma"] = json!({"direction": cs, "offset": cs, "tape": TAPE});
     }
     let v = json!({
-        "units": "m", "settings": settings, "parameters": parameters, "floors": floors, "sketch": sketch,
+        "units": "m", "settings": settings, "sources": {
+            "tape": {"kind": "tape"}, "site": {"kind": "site"}, "assumed": {"kind": "assumed"}
+        },
+        "parameters": parameters, "floors": floors, "sketch": sketch,
         "rooms": rooms, "faces": faces, "constraints": constraints, "dimensions": dimensions,
         "references": references
     });
