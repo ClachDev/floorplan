@@ -10,8 +10,10 @@
 //! Each room has its own corners on its inner faces, so one centreline vertex is two or more
 //! room corners a wall thickness apart. The sketch places every corner on its centreline vertex,
 //! as the 2020 plan picks do. The readings are computed here from the geometry, independently of
-//! the solver's residuals: tape lengths and distances between inner faces, lidar segments along
-//! inner faces, and plan-image picks of inner corners.
+//! the solver's residuals: tape lengths and distances inside one room, lidar segments along
+//! inner faces, and plan-image picks of inner corners. No tape crosses a wall: `t_ext` and `t_int`
+//! are taped at reveals, and `t_hall` is assumed, so the lidar, which sees both faces of the
+//! corridor wall, measures it.
 
 use floorplan_solver::{fit, plan, solve, Measurements, ResidualOrigin, Solution};
 use serde_json::{json, Value};
@@ -220,16 +222,17 @@ fn measurements(s: &Survey, mut rng: Option<&mut Rng>) -> Measurements {
             "kind": "length", "face": f, "value": length(f) + noise(TAPE), "sigma": TAPE, "source": "tape"
         }));
     }
-    for (from, to) in [("B_e", "A_e"), ("C_s", "A_s")] {
+    // Every tape runs inside one room: across the corridor, and square from a face to a corner.
+    dimensions.push(json!({
+        "kind": "distance", "from": "C_n", "to": "C_s",
+        "value": distance("C_n", midpoint("C_s")) + noise(TAPE), "sigma": TAPE, "source": "tape"
+    }));
+    for (from, to) in [("A_e", "A_nw"), ("B_s", "B_wb")] {
         dimensions.push(json!({
             "kind": "distance", "from": from, "to": to,
-            "value": distance(from, midpoint(to)) + noise(TAPE), "sigma": TAPE, "source": "tape"
+            "value": distance(from, corner(to)) + noise(TAPE), "sigma": TAPE, "source": "tape"
         }));
     }
-    dimensions.push(json!({
-        "kind": "distance", "from": "A_w", "to": "B_wb",
-        "value": distance("A_w", corner("B_wb")) + noise(TAPE), "sigma": TAPE, "source": "tape"
-    }));
 
     let mut segments = Vec::new();
     for (f, ..) in FACES.iter().filter(|x| x.0 != "B_w1") {
@@ -277,7 +280,7 @@ fn measurements(s: &Survey, mut rng: Option<&mut Rng>) -> Measurements {
     let prior = |v: f64, sigma: f64, source: &str, noise: &mut dyn FnMut(f64) -> f64| json!({"prior": v + noise(sigma), "sigma": sigma, "source": source});
     let parameters = json!({
         "t_ext": prior(T_EXT, 0.01, "tape", &mut noise),
-        "t_int": prior(T_INT, 0.02, "assumed", &mut noise),
+        "t_int": prior(T_INT, 0.005, "tape", &mut noise),
         "t_hall": prior(T_HALL, 0.05, "assumed", &mut noise),
         "alpha": {"unit": "deg", "initial": 75.0, "source": "site"}
     });
