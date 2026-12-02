@@ -500,8 +500,13 @@ pub struct Outdoor {
 }
 
 impl Measurements {
+    /// Parses and validates a measurements file. A field the format does not define is an error.
     pub fn from_json(s: &str) -> Result<Self, crate::Error> {
-        let m: Measurements = serde_json::from_str(s)?;
+        let raw: Value = serde_json::from_str(s)?;
+        let m: Measurements = serde_json::from_value(raw.clone())?;
+        if let Some(path) = unknown_field(&raw, &serde_json::to_value(&m)?, "") {
+            return Err(crate::Error::Model(format!("unknown field {path}")));
+        }
         m.validate()?;
         Ok(m)
     }
@@ -807,6 +812,32 @@ impl Measurements {
             }
         }
         Ok(())
+    }
+}
+
+/// Path of the first key in `raw` that the typed model dropped, found by comparing the file with
+/// the model written back out. serde's `deny_unknown_fields` cannot do this because constraints
+/// and dimensions flatten their kind's fields. A key may be absent from `known` when its value is
+/// null or false, since the model skips empty options and false flags when it writes.
+fn unknown_field(raw: &Value, known: &Value, path: &str) -> Option<String> {
+    match (raw, known) {
+        (Value::Object(r), Value::Object(k)) => r.iter().find_map(|(key, v)| {
+            let p = match path {
+                "" => key.clone(),
+                _ => format!("{path}.{key}"),
+            };
+            match k.get(key) {
+                Some(kv) => unknown_field(v, kv, &p),
+                None if matches!(v, Value::Null | Value::Bool(false)) => None,
+                None => Some(p),
+            }
+        }),
+        (Value::Array(r), Value::Array(k)) => r
+            .iter()
+            .zip(k)
+            .enumerate()
+            .find_map(|(i, (v, kv))| unknown_field(v, kv, &format!("{path}[{i}]"))),
+        _ => None,
     }
 }
 

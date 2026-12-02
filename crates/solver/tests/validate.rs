@@ -117,6 +117,35 @@ fn units_other_than_metres_are_rejected() {
 }
 
 #[test]
+fn an_unknown_field_is_rejected() {
+    rejects(|v| v["floor"] = "main".into(), "unknown field floor");
+}
+
+#[test]
+fn an_unknown_field_in_a_constraint_is_rejected() {
+    rejects(
+        |v| v["constraints"][0]["sigmaa"] = 0.01.into(),
+        "unknown field constraints[0].sigmaa",
+    );
+}
+
+#[test]
+fn an_unknown_field_in_a_reference_is_rejected() {
+    rejects(
+        |v| plan_image(v)["stated_aera"] = serde_json::json!({}),
+        "unknown field references.home_report_2020.stated_aera",
+    );
+}
+
+#[test]
+fn a_false_flag_and_a_null_option_are_accepted() {
+    let mut v: Value = serde_json::from_str(MEASUREMENTS).unwrap();
+    v["parameters"]["t_ext"]["fixed"] = false.into();
+    v["parameters"]["t_ext"]["note"] = Value::Null;
+    Measurements::from_json(&v.to_string()).unwrap();
+}
+
+#[test]
 fn an_angle_parameter_needs_degrees() {
     rejects(
         |v| {
