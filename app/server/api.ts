@@ -1,4 +1,5 @@
-// Dev-server API: reads and writes measurements.json, serves and stores the files references name.
+// Dev-server API: reads and writes one measurements file, and serves and stores the files its
+// references name. Reference paths are relative to the measurements file's directory.
 
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
@@ -8,9 +9,7 @@ import { basename, dirname, extname, join, relative, resolve, sep } from "node:p
 import type { Plugin } from "vite";
 
 export interface ApiOptions {
-  /** Directory that reference paths such as `data/plan.jpg` are relative to. */
-  root: string;
-  /** The measurements file. */
+  /** The measurements file. It need not exist yet: the first save creates it. */
   measurements: string;
 }
 
@@ -51,57 +50,65 @@ async function readBody(req: IncomingMessage, limit = 32 * 1024 * 1024): Promise
   return Buffer.concat(chunks);
 }
 
-/** `root/rel` when it stays inside `root/data`; null otherwise. */
-function dataPath(root: string, rel: string): string | null {
-  const data = resolve(root, "data");
-  const p = resolve(root, rel);
-  return p.startsWith(data + sep) ? p : null;
+/** `dir/rel` when it stays inside `dir`; null otherwise. */
+function inside(dir: string, rel: string): string | null {
+  const p = resolve(dir, rel);
+  return p.startsWith(dir + sep) ? p : null;
 }
 
 export type Handler = (req: IncomingMessage, res: ServerResponse, next: () => void) => Promise<void>;
 
 export function apiHandler(opts: ApiOptions): Handler {
+  const file = resolve(opts.measurements);
+  const dir = dirname(file);
+  const name = basename(file);
+  // Names the file to the page without disclosing its path; the page keys unsaved edits by it.
+  const id = createHash("sha256").update(file).digest("hex").slice(0, 16);
+  const who = { "X-Floorplan-File": name, "X-Floorplan-Id": id };
   return async (req, res, next) => {
     const url = new URL(req.url ?? "/", "http://localhost");
     try {
       if (url.pathname === "/api/measurements") {
+        const current = existsSync(file) ? await readFile(file) : null;
+        const etag = current && etagOf(current);
         if (req.method === "GET") {
-          const body = await readFile(opts.measurements);
-          return send(res, 200, body.toString("utf8"), { ETag: etagOf(body) });
+          if (!current) return send(res, 404, { error: `${name} does not exist yet`, file: name }, who);
+          return send(res, 200, current.toString("utf8"), { ETag: etag!, ...who });
         }
         if (req.method === "PUT") {
           const ifMatch = req.headers["if-match"];
-          if (!ifMatch) return send(res, 428, { error: "If-Match is required" });
-          const current = await readFile(opts.measurements);
-          const etag = etagOf(current);
-          if (ifMatch !== "*" && ifMatch !== etag) return send(res, 409, { error: "measurements.json changed since it was read", etag }, { ETag: etag });
+          const create = req.headers["if-none-match"] === "*";
+          if (!ifMatch && !create) return send(res, 428, { error: "If-Match, or If-None-Match: * to create the file, is required" });
+          if (create && current) return send(res, 412, { error: `${name} already exists`, etag }, { ETag: etag! });
+          if (!create && !current) return send(res, 409, { error: `${name} no longer exists`, etag: null });
+          if (!create && ifMatch !== "*" && ifMatch !== etag) return send(res, 409, { error: `${name} changed since it was read`, etag }, { ETag: etag! });
           const body = await readBody(req);
           try {
             JSON.parse(body.toString("utf8"));
           } catch (e) {
             return send(res, 400, { error: `not JSON: ${(e as Error).message}` });
           }
-          await writeAtomic(opts.measurements, body);
+          await mkdir(dir, { recursive: true });
+          await writeAtomic(file, body);
           const next = etagOf(body);
-          return send(res, 200, { etag: next }, { ETag: next });
+          return send(res, create ? 201 : 200, { etag: next }, { ETag: next });
         }
         return send(res, 405, { error: "GET or PUT" });
       }
       if (url.pathname === "/api/files" && req.method === "PUT") {
-        const name = basename(url.searchParams.get("name") ?? "").replace(/[^A-Za-z0-9._-]/g, "_");
-        if (!name || !TYPES[extname(name).toLowerCase()]) return send(res, 400, { error: "name a file with an image extension" });
-        const dir = resolve(opts.root, "data");
+        const upload = basename(url.searchParams.get("name") ?? "").replace(/[^A-Za-z0-9._-]/g, "_");
+        if (!upload || !TYPES[extname(upload).toLowerCase()]) return send(res, 400, { error: "name a file with an image extension" });
         await mkdir(dir, { recursive: true });
-        const ext = extname(name);
-        const stem = name.slice(0, -ext.length);
-        let file = join(dir, name);
-        for (let i = 2; existsSync(file); i++) file = join(dir, `${stem}_${i}${ext}`);
-        await writeAtomic(file, await readBody(req));
-        return send(res, 201, { path: relative(opts.root, file).split(sep).join("/") });
+        const ext = extname(upload);
+        const stem = upload.slice(0, -ext.length);
+        let to = join(dir, upload);
+        for (let i = 2; existsSync(to); i++) to = join(dir, `${stem}_${i}${ext}`);
+        await writeAtomic(to, await readBody(req));
+        return send(res, 201, { path: relative(dir, to).split(sep).join("/") });
       }
       if (url.pathname.startsWith("/files/") && req.method === "GET") {
-        const p = dataPath(opts.root, decodeURIComponent(url.pathname.slice("/files/".length)));
-        if (!p || !existsSync(p)) return send(res, 404, { error: "no such file" });
+        const p = inside(dir, decodeURIComponent(url.pathname.slice("/files/".length)));
+        if (!p || !TYPES[extname(p).toLowerCase()] || !existsSync(p)) return send(res, 404, { error: "no such file" });
         const body = await readFile(p);
         res.writeHead(200, { "Content-Type": TYPES[extname(p).toLowerCase()] ?? "application/octet-stream", "Cache-Control": "no-cache" });
         res.end(body);

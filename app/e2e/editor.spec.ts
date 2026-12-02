@@ -219,7 +219,7 @@ test("a plan image is added, scaled from two points and a corner picked on it", 
   await page.mouse.click(...at(0.3, 0.4));
   await expect.poll(async () => Object.keys((await doc(page)).references)).toContain("map_raw");
   const ref = (await doc(page)).references.map_raw as PlanImage;
-  expect(ref.image).toBe("data/map_raw.png");
+  expect(ref.image).toBe("map_raw.png");
   expect(ref.scale).toHaveLength(1);
   expect(ref.scale[0]).toMatchObject({ axis: "both", m: 4 });
   expect(ref.origin.corner).toBe("L_nw");

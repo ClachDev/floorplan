@@ -237,17 +237,61 @@ export interface AddedRoom {
   room: string;
   corners: string[];
   faces: string[];
+  /** How far the sketch moved: the first room is shifted to put its first corner, the floor's
+   * origin, at (0, 0). */
+  shift: Vec2;
 }
 
-function defaultThickness(doc: Measurements): string | null {
-  if (doc.parameters.t_int) return "t_int";
-  return Object.entries(doc.parameters).find(([, p]) => (p.unit ?? "m") === "m" && p.prior !== undefined)?.[0] ?? null;
+/** An empty survey: one unit, the default sigmas, nothing drawn. The first room adds the floor. */
+export function newSurvey(): Measurements {
+  return {
+    units: "m",
+    settings: { complete_sigma: 0.05, sigma: { direction: 0.002, offset: 0.005, tape: 0.01 } },
+    sources: {},
+    parameters: {},
+    floors: {},
+    sketch: {},
+    rooms: {},
+    faces: {},
+    constraints: [],
+    dimensions: [],
+    openings: [],
+    references: {},
+  };
+}
+
+/** A survey with no rooms has nothing to solve. */
+export const isBlank = (doc: Measurements): boolean => Object.keys(doc.rooms).length === 0;
+
+/** Priors for what a first room needs and nothing has measured yet, metres. */
+const NEW_WALL = { prior: 0.1, sigma: 0.05 };
+const NEW_HEIGHT = { prior: 2.4, sigma: 0.1 };
+const ASSUMED = "assumed";
+
+/** The thickness parameter the most faces use, preferring interior faces; null when no face has
+ * one. */
+export function defaultThickness(doc: Measurements): string | null {
+  const count = (interior: boolean) => {
+    const n = new Map<string, number>();
+    for (const f of Object.values(doc.faces))
+      if (f.thickness && doc.parameters[f.thickness] && (!interior || f.kind === "interior")) n.set(f.thickness, (n.get(f.thickness) ?? 0) + 1);
+    return [...n].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
+  };
+  return count(true) ?? count(false);
+}
+
+/** Adds an assumed length parameter `prefix<n>` and returns its id. */
+function assumeLength(d: Measurements, prefix: string, value: { prior: number; sigma: number }, note: string): string {
+  withSource(d, ASSUMED, "assumed");
+  const id = nextId(prefix, (x) => !!d.parameters[x]);
+  d.parameters[id] = { unit: "m", ...value, source: ASSUMED, note };
+  return id;
 }
 
 export function addRoom(doc: Measurements, spec: NewRoom): AddedRoom {
   const n = spec.points.length;
   if (n < 3) throw new EditError("a room needs at least 3 corners");
-  const floor = Object.keys(doc.floors)[0];
+  const floor = Object.keys(doc.floors)[0] ?? nextId("f", (id) => !!doc.floors[id]);
   const room = nextId("r", (id) => !!doc.rooms[id]);
   const taken = (id: string) => !!doc.sketch[id] || !!doc.faces[id];
   const ids: string[] = [];
@@ -259,13 +303,21 @@ export function addRoom(doc: Measurements, spec: NewRoom): AddedRoom {
   const order = [...Array(n).keys()];
   if (signedArea(spec.points) < 0) order.reverse();
   const corners = order.map((i) => ids[i]);
-  const thickness = spec.thickness === undefined ? defaultThickness(doc) : spec.thickness;
   const kind = spec.kind ?? "interior";
+  const first = spec.points[order[0]];
+  const shift: Vec2 = doc.floors[floor] ? [0, 0] : [-first[0], -first[1]];
   const faces: string[] = [];
   const faceOf = new Map<string, string>();
   const next = edit(doc, (d) => {
+    let thickness = spec.thickness === undefined ? defaultThickness(d) : spec.thickness;
+    if (thickness === null && spec.thickness === undefined && kind !== "open")
+      thickness = assumeLength(d, "t", NEW_WALL, "wall thickness assumed by the editor; tape one at a reveal");
+    if (!d.floors[floor]) {
+      const height = assumeLength(d, "h", NEW_HEIGHT, "floor-to-ceiling height assumed by the editor; tape it");
+      d.floors[floor] = { name: "Floor 1", elevation: 0, height, origin: { corner: corners[0] } };
+    }
     d.rooms[room] = { name: spec.name ?? `Room ${room.slice(1)}`, floor, kind: "indoor", area_id: null, corners };
-    order.forEach((i) => (d.sketch[ids[i]] = [round(spec.points[i][0]), round(spec.points[i][1])]));
+    order.forEach((i) => (d.sketch[ids[i]] = [round(spec.points[i][0] + shift[0]), round(spec.points[i][1] + shift[1])]));
     for (let k = 0; k < n; k++) {
       const from = corners[k];
       const to = corners[(k + 1) % n];
@@ -297,7 +349,7 @@ export function addRoom(doc: Measurements, spec: NewRoom): AddedRoom {
       }
     }
   });
-  return { doc: next, room, corners, faces };
+  return { doc: next, room, corners, faces, shift };
 }
 
 export function updateRoom(doc: Measurements, id: string, patch: Partial<Pick<Room, "name" | "area_id" | "kind">>): Measurements {

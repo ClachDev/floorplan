@@ -10,6 +10,8 @@ import { styles } from "./styles.js";
 import type { Basis, CheckReport, Constraint, Measurements, Opening, OpeningKind, PlanImage, PlanJson, Reading, Vec2 } from "./types.js";
 import {
   applyMatrix,
+  blankPlan,
+  blankReport,
   faceViews,
   fieldValue,
   formatCm,
@@ -56,6 +58,8 @@ interface Draft {
 type Target = { kind: "corner" | "face" | "opening" | "room" | "glyph" | "reading"; id: string } | null;
 
 const PIN_SIGMA = 1e-4;
+/** Zoom of a blank survey: a 5 m room spans about 300 px. */
+const BLANK_PX_PER_M = 60;
 const CHECK_DEBOUNCE_MS = 250;
 const CLICK_SLOP_PX = 6;
 
@@ -264,7 +268,7 @@ export class FloorplanEditor extends LitElement {
   private solveCurrent(): void {
     if (!this.solver || !this._doc) return;
     try {
-      this._plan = this.solver.solve(this.json);
+      this._plan = this.solveDoc(this._doc);
       this._error = null;
       if (!this.fitted) this.updateComplete.then(() => this.fit());
     } catch (e) {
@@ -272,11 +276,20 @@ export class FloorplanEditor extends LitElement {
     }
   }
 
+  /** Solves `doc`; a survey with no rooms solves to an empty plan. */
+  private solveDoc(doc: Measurements): PlanJson {
+    return cmd.isBlank(doc) ? blankPlan() : this.solver!.solve(JSON.stringify(doc));
+  }
+
   private scheduleCheck(delay = CHECK_DEBOUNCE_MS): void {
     if (this.checkTimer) clearTimeout(this.checkTimer);
     this.checkTimer = setTimeout(() => {
       if (!this.solver || !this._doc) return;
       const seq = ++this.checkSeq;
+      if (cmd.isBlank(this._doc)) {
+        this._report = blankReport(this._doc.settings.complete_sigma);
+        return;
+      }
       this.solver.check(this.json).then(
         (r) => {
           if (seq === this.checkSeq) this._report = r;
@@ -295,7 +308,7 @@ export class FloorplanEditor extends LitElement {
     let plan: PlanJson;
     try {
       doc = typeof next === "function" ? next() : next;
-      plan = this.solver.solve(JSON.stringify(doc));
+      plan = this.solveDoc(doc);
     } catch (e) {
       this.flash((e as Error).message);
       return false;
@@ -360,9 +373,13 @@ export class FloorplanEditor extends LitElement {
 
   fit(): void {
     const pts = Object.values(this._plan?.vertices ?? {});
-    if (!pts.length) return;
     const [w, h] = this._size;
-    if (w < 10 || h < 10) return;
+    if (w < 10 || h < 10 || !this._plan) return;
+    if (!pts.length) {
+      this._view = { k: BLANK_PX_PER_M, tx: w / 2, ty: h / 2 };
+      this.fitted = true;
+      return;
+    }
     const xs = pts.map((p) => p[0]);
     const ys = pts.map((p) => p[1]);
     const [x0, x1, y0, y1] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
@@ -642,12 +659,17 @@ export class FloorplanEditor extends LitElement {
     const angles = snapAngles(this._doc!, this._plan!.parameters);
     const inferred = this._auto ? inferConstraints(points, snaps, angles) : [];
     let room = "";
+    let shift: Vec2 = [0, 0];
     const ok = this.commit(() => {
       const r = cmd.addRoom(this._doc!, { points, inferred });
       room = r.room;
+      shift = r.shift;
       return r.doc;
     });
     if (ok) {
+      // The first room moves to the origin; move the view with it so it stays under the pointer.
+      const v = this._view;
+      this._view = { k: v.k, tx: v.tx - shift[0] * v.k, ty: v.ty - shift[1] * v.k };
       this._points = [];
       this._hover = null;
       this._tool = "select";
@@ -822,7 +844,8 @@ export class FloorplanEditor extends LitElement {
         break;
       }
       case "parallel_offset": {
-        const thickness = this._copts.thickness || doc.faces[faces[0]].thickness || "t_int";
+        const thickness = this._copts.thickness || doc.faces[faces[0]].thickness || cmd.defaultThickness(doc);
+        if (!thickness) return this.flash("choose a thickness parameter in the popover");
         cs = [{ kind, faces: [faces[0], faces[1]], thickness, ...meta }];
         break;
       }
@@ -1050,7 +1073,13 @@ export class FloorplanEditor extends LitElement {
     const plan = this._plan;
     const grid = this.gridDef;
     const hints: Record<Tool, string> = {
-      select: this._narrow ? "tap a reading to enter it; pinch to zoom" : "click to select, shift-click to add; drag a corner; wheel or pinch to zoom",
+      select: this._doc && cmd.isBlank(this._doc)
+        ? this._narrow
+          ? "a new survey: draw its rooms on a wider screen first"
+          : "a new survey: choose Room and click the corners of the first room"
+        : this._narrow
+          ? "tap a reading to enter it; pinch to zoom"
+          : "click to select, shift-click to add; drag a corner; wheel or pinch to zoom",
       room: this._points.length ? `${this._points.length} corners: click the first to close, Enter to close, Esc to cancel` : "click the first corner",
       split: "click a face where it splits",
       opening: "click a face to place the opening",
@@ -1667,6 +1696,7 @@ export class FloorplanEditor extends LitElement {
     const r = this._report;
     const doc = this._doc;
     if (!doc) return html`<div class="panel muted">${this._error ?? "loading…"}</div>`;
+    if (cmd.isBlank(doc)) return html`<div class="panel muted">Nothing to measure yet. Draw the rooms first; their readings then appear here.</div>`;
     if (!r) return html`<div class="panel muted">checking…</div>`;
     const items = new Map(r.items.map((i) => [i.id, i]));
     const active = this._active;

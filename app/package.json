@@ -1,11 +1,11 @@
 {
   "name": "@floorplan/app",
   "version": "0.1.0",
-  "description": "Standalone survey editor: <floorplan-editor> on a Vite page that saves data/measurements.json",
+  "description": "Standalone survey editor: <floorplan-editor> on a Vite page that saves the measurements file it is given",
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "vite",
+    "dev": "node scripts/dev.mjs",
     "build": "tsc --noEmit -p . && vite build",
     "test": "vitest run",
     "e2e": "playwright test"

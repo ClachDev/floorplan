@@ -162,15 +162,21 @@ In a browser, call `await init()` before `solve`; in Node, `initSync({module: by
 ## Survey editor
 
 ```
-pnpm dev                 # http://localhost:5173, editing data/measurements.json
-pnpm dev --host          # the same, served to a phone on the LAN
+pnpm dev ~/home/measurements.json          # http://localhost:5173, editing that file
+pnpm dev ~/home/measurements.json --host   # the same, served to a phone on the LAN
 ```
 
+The path is required; a relative one is taken from the repository root. A file that does not
+exist yet opens as a blank survey. Drawing the first room creates the file with a floor, its
+origin at the room's first corner, and assumed wall-thickness and ceiling-height parameters to
+replace with readings.
+
 The dev server serves `GET` and `PUT /api/measurements`. A `PUT` must send the `ETag` it last
-read as `If-Match`; a stale one gets 409, and the page offers to keep its own edits or take the
-file's. Writes go to a temporary file, then rename over the original. Edits that cannot reach the
-server wait in `localStorage` and retry every 3 s. `FLOORPLAN_ROOT` and `FLOORPLAN_MEASUREMENTS`
-point the server at another copy.
+read as `If-Match`, or `If-None-Match: *` to create the file; a stale one gets 409, and the page
+offers to keep its own edits or take the file's. Writes go to a temporary file, then rename over
+the original. Uploaded images go beside the measurements file, and reference paths are relative
+to its directory. Edits that cannot reach the server wait in `localStorage`, kept per file, and
+retry every 3 s.
 
 - Under 700 px wide the page is the survey view: the next-reading list from `check()` and the
   plan. Tap a reading, type centimetres, press Enter; the item drops out once re-checked.
@@ -246,6 +252,8 @@ pnpm e2e                 # Playwright against vite, on a temporary copy of data/
   enters a reading from the list, reloads, scales a plan image and picks a corner on it, then runs
   `floorplan check` on the saved file. It writes `docs/screenshots/`. Run
   `npx playwright install chromium` in `app/` once first.
+- `app/e2e/new-survey.spec.ts` opens a path with no file, draws the first room, checks the file it
+  creates with `floorplan check`, reloads, and enters a reading on a phone.
 
 ## Licence
 
