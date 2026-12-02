@@ -5,7 +5,7 @@ members = ["crates/solver", "crates/cli", "crates/solver-wasm"]
 [workspace.package]
 edition = "2021"
 version = "0.1.0"
-license = "MIT"
+license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
 floorplan-solver = { path = "crates/solver" }
