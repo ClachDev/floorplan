@@ -437,9 +437,8 @@
   "references": {
     "home_report_2020": {
       "kind": "plan_image",
-      "image": "data/plan_2020_photo.jpg",
-      "markup": "data/plan_2020_markup.jpg",
-      "frame": {"width": 1600, "height": 1200, "note": "pixel picks are in an upright 1600 x 1200 rendition of the markup: rotate 180, resize"},
+      "image": "data/plan_2020_markup.jpg",
+      "frame": {"width": 1600, "height": 1200, "note": "pixel picks are in an upright 1600 x 1200 rendition of the image: rotate 180, resize"},
       "sigma": 0.12,
       "scale": [
         {"axis": "x", "from": "L_nw", "to": "L_ne", "m": 4.137, "note": "taped living room front"},

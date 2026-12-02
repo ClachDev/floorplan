@@ -10,7 +10,7 @@ least squares finds the corners and wall thicknesses that break them least. Desi
 | Path | Holds |
 |---|---|
 | `data/measurements.json` | every solver input |
-| `data/plan_2020_*.jpg`, `data/lidar/` | the reference images the measurements cite |
+| `data/plan_2020_markup.jpg`, `data/lidar/` | the reference images the measurements cite |
 | `crates/solver` | the solver library: model, solve, `check()` |
 | `crates/cli` | the `floorplan` binary |
 | `crates/solver-wasm` | WebAssembly bindings: `solve` and `check` |

@@ -337,8 +337,6 @@ impl Reference {
 pub struct PlanImage {
     pub image: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub markup: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame: Option<Value>,
     pub sigma: f64,
     pub scale: Vec<ScaleAnchor>,
