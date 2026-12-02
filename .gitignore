@@ -5,3 +5,7 @@ node_modules/
 packages/*/pkg/
 examples/*/plan.json
 examples/*/plan.html
+.playwright-mcp/
+app/test-results/
+app/playwright-report/
+app/dist/
