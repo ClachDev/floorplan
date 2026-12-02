@@ -86,11 +86,42 @@ floorplan check --json               # the same report as JSON
 python3 render.py                    # draws out/plan.html from out/plan.json
 ```
 
-`plan.json` keeps indoor rooms under `rooms` and outdoor rooms under `outdoor`. Each edge lists
-its `evidence`: the source kind of a length reading, `occupancy_map`, `plan_image`. `floorplan
-solve` prints it, with `-` for a face that only relations to other faces fix.
+### `plan.json` (v0)
 
-Every solve reports its fit in `plan.json` under `fit`. The cost is the sum of squared residuals
+| Key | Holds |
+|---|---|
+| `units`, `frame` | metres; x plan east, y plan south; `north_deg` null until the bearing is surveyed |
+| `floors[]` | `id`, `elevation`, `height` (the floor's height parameter, `ceiling`), and the floor's `nodes`, `walls`, `rooms`, `openings` and `outdoor` |
+| `faces` | per face: room, `kind`, thickness, direction class, `taped`, solved `length`, `sigma`, `residual` (solved less taped), `source` and `evidence` |
+| `solve` | `alpha_deg`, the occupancy-map transform (`lidar`), every parameter's value and sigma, the residual of every taped dimension, and the `fit` |
+
+The floor's walls form a centreline graph:
+1. Each face's line moves outwards by half its solved thickness.
+2. Neighbouring lines of a room meet at its centreline corners.
+3. Corners within 2 cm merge into one node (`n01`, `n02`, ...).
+4. A node within 2 cm of another room's centreline edge splits that edge (a T-junction).
+
+- Each edge between two nodes is one wall: `a`, `b`, `thickness`, `kind` and the `faces` either
+  side. Its id joins the face ids with `__` (`L_w2__O_e`); a wall with one face keeps the face's
+  id. Where one set of faces carries several walls, the longest keeps the plain id and the
+  others take `_2`, `_3`.
+- A room corner where its face runs straight on at another thickness (`L_wb`) steps along the
+  centreline of the face it sits on (`point_on_face`), or else half the thicker wall from the
+  corner.
+- A face with no thickness that lies on another room's walled face (`collinear`, as the hall
+  cupboard's open front on the hall) takes that wall's centreline.
+- `rooms[]` keeps `name`, `area_id`, its ring of `nodes` (T-junction nodes included, so each pair
+  is a wall), the `inner` floor polygon and its `area`.
+- `openings[]` places each opening on its centreline wall: `wall`, the `from` node at the end
+  nearer the opening's own corner, `offset` along the wall, then `width`, `height`, `sill`, `kind`,
+  `swing` (relative to the room of `face`) and a `source` per field (`param:<name>` for a field
+  read from a parameter).
+- `outdoor[]` holds each outdoor room's `points` and `area`.
+
+`floorplan solve` prints each face's evidence, with `-` for a face that only relations to other
+faces fix.
+
+Every solve reports its fit in `plan.json` under `solve.fit`. The cost is the sum of squared residuals
 in sigmas; a solve that matches its evidence scores about 1 per degree of freedom.
 - A solve fails its fit when the cost exceeds 3 per degree of freedom, or when a room's solved
   corners run anticlockwise (the room has folded over its own walls).
@@ -135,6 +166,11 @@ cargo run --release --example bench     # solve time
   measures its inner faces. Exact readings recover every corner, thickness and the slant to 1e-6,
   starting from a sketch on the centrelines. Over 400 noisy surveys, every face length and
   parameter errs by a mean within 0.25 sigma and spreads 0.85 to 1.15 of the reported sigma.
+  Exact readings also give the true centreline graph: every node and wall, the T-junction on
+  the corridor wall and the stub where room B's west face steps.
+- `tests/graph.rs` builds the graph of `data/measurements.json`: every wall pair is one shared
+  wall, no two nodes lie within 2 cm, every T-junction is split, every room edge is a wall, room
+  areas equal the inner polygons, and openings keep their place along the wall.
 
 ## Licence
 
