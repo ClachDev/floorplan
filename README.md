@@ -21,3 +21,11 @@ python3 solver.py && python3 render.py
 ```
 
 Needs numpy and ImageMagick's `convert`.
+
+## Licence
+
+Licensed under either of the [Apache License 2.0](LICENSE-APACHE) or the
+[MIT licence](LICENSE-MIT), at your option.
+
+Unless you state otherwise, any contribution you submit for inclusion in this work is dual
+licensed as above, without additional terms or conditions.
