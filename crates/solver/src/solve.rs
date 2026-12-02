@@ -21,7 +21,7 @@ pub struct Solution {
 /// Gradient of a scalar function of the unknowns, as (column, value) pairs.
 pub type Grad = Vec<(usize, f64)>;
 
-fn normal_equations(jac: &Jac, r: &[f64], n: usize) -> (DMatrix<f64>, DVector<f64>) {
+pub(crate) fn normal_equations(jac: &Jac, r: &[f64], n: usize) -> (DMatrix<f64>, DVector<f64>) {
     let mut a = DMatrix::zeros(n, n);
     let mut g = DVector::zeros(n);
     for (i, ri) in r.iter().enumerate().take(jac.rows()) {

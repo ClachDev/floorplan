@@ -234,5 +234,8 @@ fn a_reading_carries_a_date() {
     let mut v: Value = serde_json::from_str(MEASUREMENTS).unwrap();
     v["dimensions"][0]["date"] = "2026-12-02T10:00:00Z".into();
     let m = Measurements::from_json(&v.to_string()).unwrap();
-    assert_eq!(m.dimensions[0].date.as_deref(), Some("2026-12-02T10:00:00Z"));
+    assert_eq!(
+        m.dimensions[0].date.as_deref(),
+        Some("2026-12-02T10:00:00Z")
+    );
 }
