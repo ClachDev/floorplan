@@ -1,13 +1,13 @@
 """Check that every value of the phone survey (survey.json, centimetres) is in measurements.json
 (metres) or in its `unresolved` section, and print where each one went.
 
-    python3 scripts/survey_coverage.py <survey.json> [data/measurements.json]
+    python3 examples/tenement-flat/scripts/survey_coverage.py <survey.json> [examples/tenement-flat/measurements.json]
 
 survey.json was deleted when measurements.json replaced it; recover it from the commit before
 the one that deleted it:
     git show "$(git log --format=%h --diff-filter=D -1 -- data/survey.json)^:data/survey.json" > /tmp/survey.json
 """
-import json, re, sys
+import json, os, re, sys
 
 
 def flatten(d, prefix=""):
@@ -60,7 +60,8 @@ def locate(key, raw, m):
 
 def main():
     survey = json.load(open(sys.argv[1]))
-    m = json.load(open(sys.argv[2] if len(sys.argv) > 2 else "data/measurements.json"))
+    here = os.path.dirname(os.path.abspath(__file__))
+    m = json.load(open(sys.argv[2] if len(sys.argv) > 2 else os.path.join(here, "..", "measurements.json")))
     missing = 0
     for key, raw in flatten(survey):
         where = locate(key, raw, m)

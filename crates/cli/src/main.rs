@@ -19,10 +19,11 @@ struct Cli {
 enum Command {
     /// Solve the plan and write plan.json; exits 1 when the solve fails its fit
     Solve {
-        #[arg(long, default_value = "data/measurements.json")]
+        /// The home's measurements.json
         measurements: PathBuf,
-        #[arg(long, default_value = "out/plan.json")]
-        out: PathBuf,
+        /// Where to write plan.json [default: plan.json beside the measurements]
+        #[arg(long, short)]
+        out: Option<PathBuf>,
         /// Print nothing but errors
         #[arg(long, short)]
         quiet: bool,
@@ -30,7 +31,7 @@ enum Command {
     /// Report which readings the survey still needs; exits 1 when it is incomplete or the full
     /// solve fails its fit
     Check {
-        #[arg(long, default_value = "data/measurements.json")]
+        /// The home's measurements.json
         measurements: PathBuf,
         /// Print the report as JSON
         #[arg(long)]
@@ -64,6 +65,7 @@ fn run(cmd: Command) -> Result<ExitCode, Box<dyn std::error::Error>> {
             let m = read(&measurements)?;
             let sol = floorplan_solver::solve(&m)?;
             let plan = plan::plan_json(&m, &sol);
+            let out = out.unwrap_or_else(|| measurements.with_file_name("plan.json"));
             if let Some(dir) = out.parent() {
                 std::fs::create_dir_all(dir)?;
             }
@@ -286,26 +288,34 @@ fn print_solve(
     plan: &Value,
     fit: &Fit,
 ) -> io::Result<()> {
-    writeln!(w,
-        "alpha {:.2} deg   lidar rot {:.2} deg scale {:.4}   cost {:.1} over {} residuals, {} unknowns ({} per degree of freedom), {} iterations",
-        num(&plan["alpha_deg"]),
-        num(&plan["lidar_phi_deg"]),
-        num(&plan["lidar_scale"]),
+    writeln!(
+        w,
+        "cost {:.1} over {} residuals, {} unknowns ({} per degree of freedom), {} iterations",
         fit.cost,
         fit.residuals,
         fit.unknowns,
         or_dash(fit.cost_per_dof, 2),
         sol.iterations
     )?;
+    for (id, t) in plan["solve"]["references"].as_object().unwrap() {
+        writeln!(
+            w,
+            "{id}: rotated {:.2} deg, scaled {:.4}, moved ({:.3}, {:.3})",
+            num(&t["phi_deg"]),
+            num(&t["scale"]),
+            num(&t["t"][0]),
+            num(&t["t"][1])
+        )?;
+    }
     print_edges(w, plan)?;
     writeln!(w, "\ntape residuals (solved - taped, mm):")?;
-    for (k, v) in plan["tape_residuals"].as_object().unwrap() {
+    for (k, v) in plan["solve"]["residuals"].as_object().unwrap() {
         writeln!(w, "  {k:10} {:+6.0}", 1000.0 * num(v))?;
     }
     print_lidar_residuals(w, m, sol)?;
     print_areas(w, plan)?;
     writeln!(w, "\nparameters:")?;
-    for (name, p) in plan["parameters"].as_object().unwrap() {
+    for (name, p) in plan["solve"]["parameters"].as_object().unwrap() {
         let how = match p["estimated"].as_bool() {
             Some(true) => "estimated",
             _ => "held",
@@ -325,10 +335,10 @@ fn print_solve(
 fn print_edges(w: &mut impl Write, plan: &Value) -> io::Result<()> {
     writeln!(
         w,
-        "{:6} {:3} {:>7} {:>7} {:>6} {:>6}  evidence",
+        "{:6} {:10} {:>7} {:>7} {:>6} {:>6}  evidence",
         "edge", "dir", "taped", "solved", "sigma", "photo"
     )?;
-    for (name, e) in plan["edges"].as_object().unwrap() {
+    for (name, e) in plan["faces"].as_object().unwrap() {
         let s = num(&e["sigma"]);
         let evidence: Vec<&str> = e["evidence"]
             .as_array()
@@ -352,11 +362,16 @@ fn print_edges(w: &mut impl Write, plan: &Value) -> io::Result<()> {
             .as_f64()
             .map(|v| format!("{v:.2}"))
             .unwrap_or_default();
+        let dir = match e["dir"].as_str() {
+            Some("angle") => e["angle"].as_str().unwrap_or("angle"),
+            Some(d) => d,
+            None => "",
+        };
         writeln!(
             w,
-            "{:6} {:3} {:>7} {:7.3} {:6.3} {:>6}  {evidence}",
+            "{:6} {:10} {:>7} {:7.3} {:6.3} {:>6}  {evidence}",
             name,
-            e["dir"].as_str().unwrap_or(""),
+            dir,
             taped,
             num(&e["length"]),
             s,
@@ -368,6 +383,12 @@ fn print_edges(w: &mut impl Write, plan: &Value) -> io::Result<()> {
 
 /// One line per lidar segment: its face, then each endpoint's residual in millimetres.
 fn print_lidar_residuals(w: &mut impl Write, m: &Measurements, sol: &Solution) -> io::Result<()> {
+    let segments = sol
+        .residual_origins()
+        .any(|(o, _)| matches!(o, ResidualOrigin::Segment { .. }));
+    if !segments {
+        return Ok(());
+    }
     writeln!(w, "\nlidar residuals (mm, per endpoint):")?;
     let mut last: Option<(&str, usize)> = None;
     let mut line = String::new();
@@ -397,16 +418,29 @@ fn print_lidar_residuals(w: &mut impl Write, m: &Measurements, sol: &Solution) -
 }
 
 fn print_areas(w: &mut impl Write, plan: &Value) -> io::Result<()> {
-    writeln!(w, "\nareas:")?;
-    for (room, r) in plan["rooms"].as_object().unwrap() {
-        let p = r["image_area"]
-            .as_f64()
-            .map(|v| format!("{v}"))
-            .unwrap_or_default();
-        writeln!(w, "  {room:15} {:6.2}  plan {p}", num(&r["area"]))?;
-    }
-    for (name, r) in plan["outdoor"].as_object().unwrap() {
-        writeln!(w, "  {name:15} {:6.2}  outdoor", num(&r["area"]))?;
+    for floor in plan["floors"].as_array().unwrap() {
+        let walls = floor["walls"].as_object().unwrap();
+        writeln!(
+            w,
+            "\nfloor {}: {} nodes, {} walls, {} openings",
+            floor["id"].as_str().unwrap_or(""),
+            floor["nodes"].as_object().unwrap().len(),
+            walls.len(),
+            floor["openings"].as_array().unwrap().len()
+        )?;
+        writeln!(w, "areas:")?;
+        for r in floor["rooms"].as_object().unwrap().values() {
+            let p = r["image_area"]
+                .as_f64()
+                .map(|v| format!("plan {v}"))
+                .unwrap_or_default();
+            let name = r["name"].as_str().unwrap_or("");
+            writeln!(w, "  {name:15} {:6.2}  {p}", num(&r["area"]))?;
+        }
+        for r in floor["outdoor"].as_array().unwrap() {
+            let name = r["name"].as_str().unwrap_or("");
+            writeln!(w, "  {name:15} {:6.2}  outdoor", num(&r["area"]))?;
+        }
     }
     Ok(())
 }

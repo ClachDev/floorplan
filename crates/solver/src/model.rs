@@ -92,13 +92,13 @@ pub struct Settings {
     pub sigma: DefaultSigmas,
 }
 
-/// A storey: its floor level above the building datum and its floor-to-ceiling height.
+/// A storey: its floor level above the building datum and its height from floor to soffit.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Floor {
     pub name: String,
     /// Metres above the building datum.
     pub elevation: f64,
-    /// Parameter holding the floor-to-ceiling height.
+    /// Parameter holding the height from floor to soffit.
     pub height: String,
     /// The corner placed at this floor's plan origin.
     pub origin: Origin,
@@ -191,7 +191,7 @@ pub struct Room {
 #[serde(rename_all = "snake_case")]
 pub enum RoomKind {
     Indoor,
-    /// A balcony, terrace or yard. Its faces are all open: each is an open edge, or lies on the
+    /// An outdoor area such as a terrace or yard. Its faces are all open: each is an open edge, or lies on the
     /// outer face of a wall that belongs to an indoor room.
     Outdoor,
 }
@@ -204,7 +204,7 @@ pub enum FaceKind {
     Party,
     Stair,
     Interior,
-    /// No wall: an open edge, such as a balcony railing.
+    /// No wall: an open edge, such as a railing.
     Open,
 }
 
@@ -263,12 +263,12 @@ pub enum Relation {
     },
     /// A face runs at an angle parameter, written `name` or `name+90`.
     Angle { face: String, param: String },
-    /// Both corners of the second face lie a thickness outside the first face.
+    /// Both corners of the other face lie a thickness outside the first face.
     ParallelOffset {
         faces: [String; 2],
         thickness: String,
     },
-    /// Both corners of the second face lie on the first face's line.
+    /// Both corners of the other face lie on the first face's line.
     Collinear { faces: [String; 2] },
     /// A corner lies on a face's line, or that line pushed outwards by the `offset` parameter
     /// times `offset_scale` (0.5 puts it on the centreline of a wall `offset` thick).
@@ -874,7 +874,7 @@ fn invalid(s: String) -> Result<(), crate::Error> {
     Err(crate::Error::Model(s))
 }
 
-/// Splits an angle reference such as `alpha+90` into the parameter name and an offset in degrees.
+/// Splits an angle reference such as `theta+90` into the parameter name and an offset in degrees.
 pub fn parse_angle_param(s: &str) -> Option<(&str, f64)> {
     let s = s.trim();
     match s.find(['+', '-']) {

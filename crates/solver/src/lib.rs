@@ -6,6 +6,7 @@
 
 pub mod check;
 pub mod fit;
+pub mod graph;
 pub mod model;
 pub mod plan;
 mod problem;

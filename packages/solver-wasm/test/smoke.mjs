@@ -1,7 +1,8 @@
-// Loads the wasm package in Node, solves data/measurements.json, and compares the result with
-// the native CLI's output to 1e-9. Also times the wasm solve.
+// Loads the wasm package in Node, solves each measurements file given (by default every example
+// under examples/), and compares the result with the native CLI's output to 1e-9. Also times the
+// wasm solve.
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,16 +12,21 @@ import { check, initSync, solve } from "../pkg/floorplan_solver.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, "../../..");
-const measurementsPath = process.argv[2] ?? join(root, "data/measurements.json");
+const examples = join(root, "examples");
+const paths = process.argv.length > 2
+  ? process.argv.slice(2)
+  : readdirSync(examples)
+      .sort()
+      .map((d) => join(examples, d, "measurements.json"))
+      .filter((p) => existsSync(p));
 const TOL = 1e-9;
 let maxDiff = 0;
 const BUDGET_MS = 50;
 
 initSync({ module: readFileSync(join(here, "../pkg/floorplan_solver_bg.wasm")) });
-const measurements = readFileSync(measurementsPath, "utf8");
 
-function native(command, outFile) {
-  const args = ["run", "--release", "-q", "-p", "floorplan-cli", "--", command, "--measurements", measurementsPath];
+function native(command, measurementsPath, outFile) {
+  const args = ["run", "--release", "-q", "-p", "floorplan-cli", "--", command, measurementsPath];
   if (outFile) args.push("--out", outFile, "-q");
   else args.push("--json");
   try {
@@ -58,32 +64,37 @@ function time(fn, runs = 30) {
 }
 
 let failed = false;
-const outFile = join(mkdtempSync(join(tmpdir(), "floorplan-")), "plan.json");
-native("solve", outFile);
-const errors = [];
-compare(JSON.parse(readFileSync(outFile, "utf8")), JSON.parse(solve(measurements)), "plan", errors);
-const t = time(() => solve(measurements));
-console.log(`solve: ${errors.length} differences over ${TOL}, largest ${maxDiff.toExponential(1)}; median ${t.median.toFixed(2)} ms, max ${t.max.toFixed(2)} ms`);
-if (errors.length) {
-  console.log(errors.slice(0, 20).join("\n"));
-  failed = true;
-}
-if (t.median > BUDGET_MS) {
-  console.log(`solve takes ${t.median.toFixed(1)} ms, over the ${BUDGET_MS} ms budget`);
-  failed = true;
-}
+for (const measurementsPath of paths) {
+  console.log(measurementsPath.replace(root + "/", ""));
+  const measurements = readFileSync(measurementsPath, "utf8");
+  maxDiff = 0;
+  const outFile = join(mkdtempSync(join(tmpdir(), "floorplan-")), "plan.json");
+  native("solve", measurementsPath, outFile);
+  const errors = [];
+  compare(JSON.parse(readFileSync(outFile, "utf8")), JSON.parse(solve(measurements)), "plan", errors);
+  const t = time(() => solve(measurements));
+  console.log(`  solve: ${errors.length} differences over ${TOL}, largest ${maxDiff.toExponential(1)}; median ${t.median.toFixed(2)} ms, max ${t.max.toFixed(2)} ms`);
+  if (errors.length) {
+    console.log(errors.slice(0, 20).join("\n"));
+    failed = true;
+  }
+  if (t.median > BUDGET_MS) {
+    console.log(`  solve takes ${t.median.toFixed(1)} ms, over the ${BUDGET_MS} ms budget`);
+    failed = true;
+  }
 
-maxDiff = 0;
-const checkErrors = [];
-const report = JSON.parse(check(measurements));
-compare(JSON.parse(native("check")), report, "check", checkErrors);
-const tc = time(() => check(measurements), 10);
-console.log(
-  `check: ${checkErrors.length} differences over ${TOL}, largest ${maxDiff.toExponential(1)}; ` +
-    `${report.counts.failing} failing, ${report.readings.length} readings; median ${tc.median.toFixed(2)} ms`,
-);
-if (checkErrors.length) {
-  console.log(checkErrors.slice(0, 20).join("\n"));
-  failed = true;
+  maxDiff = 0;
+  const checkErrors = [];
+  const report = JSON.parse(check(measurements));
+  compare(JSON.parse(native("check", measurementsPath)), report, "check", checkErrors);
+  const tc = time(() => check(measurements), 10);
+  console.log(
+    `  check: ${checkErrors.length} differences over ${TOL}, largest ${maxDiff.toExponential(1)}; ` +
+      `${report.counts.failing} failing, ${report.readings.length} readings; median ${tc.median.toFixed(2)} ms`,
+  );
+  if (checkErrors.length) {
+    console.log(checkErrors.slice(0, 20).join("\n"));
+    failed = true;
+  }
 }
 process.exit(failed ? 1 : 0);

@@ -15,7 +15,7 @@
 //! are taped at reveals, and `t_hall` is assumed, so the lidar, which sees both faces of the
 //! corridor wall, measures it.
 
-use floorplan_solver::{fit, plan, solve, Measurements, ResidualOrigin, Solution};
+use floorplan_solver::{fit, graph, plan, solve, Measurements, ResidualOrigin, Solution};
 use serde_json::{json, Value};
 
 type P = [f64; 2];
@@ -402,18 +402,102 @@ fn exact_readings_recover_the_plan_from_centreline_sketch() {
     }
 
     let out = plan::plan_json(&m, &sol);
-    for (k, r) in out["tape_residuals"].as_object().unwrap() {
+    for (k, r) in out["solve"]["residuals"].as_object().unwrap() {
         assert!(r.as_f64().unwrap().abs() < 1e-6, "tape residual {k} is {r}");
     }
     for (id, cs) in ROOMS {
         let poly: Vec<P> = cs.iter().map(|c| corner(c)).collect();
         let want = plan::polygon_area(&poly);
-        let got = out["rooms"][id.to_uppercase()]["area"].as_f64().unwrap();
+        let got = out["floors"][0]["rooms"][id]["area"].as_f64().unwrap();
         assert!(
             (got - want).abs() < 1e-6,
             "area of {id}: {got} against {want}"
         );
     }
+}
+
+/// The graph's nodes are the true centreline vertices, and its walls the true centreline walls.
+/// B's west face steps from the exterior wall (`B_w1`) to the partition (`B_w2`) at `B_wb`, which
+/// lies on A's north outer face: B's centreline steps along A's north centreline, so A's north wall
+/// splits where B's west wall meets it and carries a stub east to the partition.
+#[test]
+fn exact_readings_give_the_true_centreline_graph() {
+    let m = measurements(
+        &Survey {
+            plan_image: true,
+            constraint_sigma: None,
+        },
+        None,
+    );
+    let sol = solve(&m).unwrap();
+    let g = graph::build(&m, &sol, "main");
+
+    let b_w1 = X_PART + T_INT / 2.0 - T_EXT / 2.0;
+    let truth: [(&str, P); 10] = [
+        ("A_nw", west_centre(Y_AN)),
+        ("K", [b_w1, Y_AN]),
+        ("A_ne", [X_PART, Y_AN]),
+        ("A_se", [X_PART, Y_CORR]),
+        ("A_sw", west_centre(Y_CORR)),
+        ("B_nw", [b_w1, Y_BN]),
+        ("B_ne", [X_E, Y_BN]),
+        ("B_se", [X_E, Y_CORR]),
+        ("C_se", [X_E, Y_S]),
+        ("C_sw", west_centre(Y_S)),
+    ];
+    assert_eq!(g.nodes.len(), truth.len(), "{:?}", g.nodes);
+    let node = |name: &str| -> String {
+        let p = shift(truth.iter().find(|t| t.0 == name).unwrap().1);
+        let (id, q) = g
+            .nodes
+            .iter()
+            .min_by(|a, b| {
+                let da = (a.1[0] - p[0]).hypot(a.1[1] - p[1]);
+                let db = (b.1[0] - p[0]).hypot(b.1[1] - p[1]);
+                da.total_cmp(&db)
+            })
+            .unwrap();
+        let d = (q[0] - p[0]).hypot(q[1] - p[1]);
+        assert!(d < 1e-6, "node {name} is {d} m from the truth");
+        id.clone()
+    };
+
+    let want = [
+        ("A_n", "A_nw", "K", T_EXT, "exterior"),
+        ("A_n_2", "K", "A_ne", T_EXT, "exterior"),
+        ("A_e__B_w2", "A_ne", "A_se", T_INT, "interior"),
+        ("A_s__C_n", "A_se", "A_sw", T_HALL, "interior"),
+        ("A_w", "A_sw", "A_nw", T_EXT, "exterior"),
+        ("B_n", "B_nw", "B_ne", T_EXT, "exterior"),
+        ("B_e", "B_ne", "B_se", T_EXT, "exterior"),
+        ("B_s__C_n", "B_se", "A_se", T_HALL, "interior"),
+        ("B_w1", "K", "B_nw", T_EXT, "exterior"),
+        ("C_e", "B_se", "C_se", T_EXT, "exterior"),
+        ("C_s", "C_se", "C_sw", T_EXT, "exterior"),
+        ("C_w", "C_sw", "A_sw", T_EXT, "exterior"),
+    ];
+    assert_eq!(g.walls.len(), want.len(), "{:?}", g.walls.keys());
+    for (id, a, b, t, kind) in want {
+        let w = g.walls.get(id).unwrap_or_else(|| panic!("no wall {id}"));
+        let (a, b) = (node(a), node(b));
+        assert!(
+            (w.a == a && w.b == b) || (w.a == b && w.b == a),
+            "wall {id} joins {} and {}, not {a} and {b}",
+            w.a,
+            w.b
+        );
+        assert!(
+            (w.thickness - t).abs() < 1e-6,
+            "wall {id} is {} thick",
+            w.thickness
+        );
+        assert_eq!(serde_json::to_value(w.kind).unwrap(), kind, "wall {id}");
+    }
+    let ring: Vec<String> = ["B_nw", "B_ne", "B_se", "A_se", "A_ne", "K"]
+        .iter()
+        .map(|n| node(n))
+        .collect();
+    assert_eq!(g.rooms["b"], ring);
 }
 
 /// Mean and standard deviation, over noisy surveys, of each error in units of the solver's sigma.
