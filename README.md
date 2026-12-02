@@ -118,3 +118,11 @@ cargo run --release --example bench     # solve time
   measures its inner faces. Exact readings recover every corner, thickness and the slant to 1e-6,
   starting from a sketch on the centrelines. Over 400 noisy surveys, every face length and
   parameter errs by a mean within 0.25 sigma and spreads 0.85 to 1.15 of the reported sigma.
+
+## Licence
+
+Licensed under either of the [Apache License 2.0](LICENSE-APACHE) or the
+[MIT licence](LICENSE-MIT), at your option.
+
+Unless you state otherwise, any contribution you submit for inclusion in this work is dual
+licensed as above, without additional terms or conditions.
