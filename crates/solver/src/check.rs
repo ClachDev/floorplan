@@ -7,6 +7,9 @@
 //! Every face length, parameter and opening field is then classified against
 //! `settings.complete_sigma`.
 
+use std::collections::HashMap;
+
+use indexmap::IndexMap;
 use nalgebra::{DMatrix, DVector};
 use serde::Serialize;
 
@@ -244,227 +247,62 @@ pub fn check(m: &Measurements) -> Result<CheckReport, Error> {
     Ok(report(m, &sol, &full))
 }
 
+impl Item {
+    fn new(kind: ItemKind, target: &str, field: Option<&str>, class: Class) -> Item {
+        let id = match kind {
+            ItemKind::FaceLength => format!("face:{target}"),
+            ItemKind::Parameter => format!("parameter:{target}"),
+            ItemKind::OpeningField => format!("opening:{target}.{}", field.unwrap()),
+        };
+        Item {
+            id,
+            kind,
+            target: target.to_string(),
+            field: field.map(str::to_string),
+            class,
+            passing: class != Class::Missing,
+            value: None,
+            sigma: None,
+            unit: "m",
+            source: None,
+            param: None,
+            pushes: vec![],
+        }
+    }
+}
+
+impl Counts {
+    fn of(items: &[Item]) -> Counts {
+        let mut counts = Counts::default();
+        for it in items {
+            match it.class {
+                Class::Measured => counts.measured += 1,
+                Class::Derived => counts.derived += 1,
+                Class::Assumed => counts.assumed += 1,
+                Class::Missing => counts.missing += 1,
+            }
+            counts.failing += !it.passing as usize;
+        }
+        counts
+    }
+}
+
 fn report(m: &Measurements, sol: &Solution, full: &Solution) -> CheckReport {
     let thr = m.settings.complete_sigma;
-    let tape = m.tape_sigma();
     let mut items: Vec<Item> = Vec::new();
     let mut solved: Vec<Solved> = Vec::new();
-
-    let taped: Vec<(&str, f64)> = m
-        .dimensions
-        .iter()
-        .filter_map(|d| match &d.target {
-            DimTarget::Length { face } => Some((face.as_str(), d.sigma.unwrap_or(tape))),
-            _ => None,
-        })
-        .collect();
-
-    for id in m.faces.keys() {
-        let (len, g) = sol.face_length(id).unwrap();
-        let sigma = sol.sigma(&g);
-        let tape_sigma = taped.iter().find(|(f, _)| f == id).map(|t| t.1);
-        let (class, source) = match tape_sigma {
-            Some(s) if s <= thr => (Class::Measured, Some("tape".to_string())),
-            _ if sigma <= thr => (Class::Derived, None),
-            _ => (Class::Missing, None),
-        };
-        solved.push(Solved {
-            item: items.len(),
-            g: g.clone(),
-            scale: 1.0,
-        });
-        items.push(Item {
-            id: format!("face:{id}"),
-            kind: ItemKind::FaceLength,
-            target: id.clone(),
-            field: None,
-            class,
-            passing: class != Class::Missing,
-            value: Some(len),
-            sigma: Some(sigma),
-            unit: "m",
-            source,
-            param: None,
-            pushes: vec![],
-        });
-    }
-
-    // Longest face governed by each angle parameter: an angle's sigma in radians times this is the
-    // sideways error it puts on that face.
-    let mut angle_reach: std::collections::HashMap<&str, f64> = Default::default();
-    for c in m.constraints.iter().filter(|c| c.basis != Basis::Candidate) {
-        if let Relation::Angle { face, param } = &c.relation {
-            let name = parse_angle_param(param).map_or(param.as_str(), |p| p.0);
-            let len = sol.face_length(face).map_or(0.0, |l| l.0);
-            let e = angle_reach.entry(name).or_insert(0.0);
-            *e = e.max(len);
-        }
-    }
-
-    let mut assumed_vars: Vec<(usize, usize)> = Vec::new();
-    for (name, p) in &m.parameters {
-        let k = p.scale();
-        let unit = if p.unit() == Unit::Deg { "deg" } else { "m" };
-        let reach = if p.unit() == Unit::Deg {
-            angle_reach.get(name.as_str()).copied().unwrap_or(1.0)
-        } else {
-            1.0
-        };
-        let var = match sol.param(name) {
-            Some((v, Some(col))) => Some((v, col)),
-            _ => None,
-        };
-        let value = sol.param(name).map(|(v, _)| v / k);
-        let post = var.map(|(_, col)| sol.cov[(col, col)].max(0.0).sqrt() / k);
-        let prior_sigma = if p.fixed { Some(0.0) } else { p.sigma };
-        let is_ref = m.references.contains_key(&p.source);
-        let class = if p.source == "assumed" {
-            Class::Assumed
-        } else if (p.source == "tape" || p.source == "site" || is_ref)
-            && p.prior.is_some()
-            && prior_sigma.is_some_and(|s| s * k * reach <= thr)
-        {
-            Class::Measured
-        } else if post.is_some_and(|s| s * k * reach <= thr) {
-            Class::Derived
-        } else {
-            Class::Missing
-        };
-        if let Some((_, col)) = var {
-            if class == Class::Assumed {
-                assumed_vars.push((items.len(), col));
-            }
-            if class != Class::Measured {
-                solved.push(Solved {
-                    item: items.len(),
-                    g: vec![(col, 1.0)],
-                    scale: reach,
-                });
-            }
-        }
-        items.push(Item {
-            id: format!("parameter:{name}"),
-            kind: ItemKind::Parameter,
-            target: name.clone(),
-            field: None,
-            class,
-            passing: class != Class::Missing,
-            value,
-            sigma: post.or(prior_sigma),
-            unit,
-            source: Some(p.source.clone()),
-            param: None,
-            pushes: vec![],
-        });
-    }
-
-    // Assumed parameters that push a failing face over the threshold: conditioning on the parameter
-    // alone brings the face under, or conditioning on all assumptions does and this one carries a
-    // tenth or more of that reduction.
-    let thr2 = thr * thr;
-    let cols: Vec<usize> = assumed_vars.iter().map(|a| a.1).collect();
-    let caa_inv = if cols.is_empty() {
-        None
-    } else {
-        DMatrix::from_fn(cols.len(), cols.len(), |i, j| sol.cov[(cols[i], cols[j])]).try_inverse()
-    };
-    for s in &solved {
-        if items[s.item].kind != ItemKind::FaceLength {
-            continue;
-        }
-        let var = quad(&sol.cov, &s.g);
-        if var <= thr2 || cols.is_empty() {
-            continue;
-        }
-        let u = cov_times(&sol.cov, &s.g);
-        let w = DVector::from_iterator(cols.len(), cols.iter().map(|&c| u[c]));
-        let joint = caa_inv
-            .as_ref()
-            .map_or(0.0, |inv| (w.transpose() * inv * &w)[(0, 0)]);
-        for (k, &(item, col)) in assumed_vars.iter().enumerate() {
-            let own = w[k] * w[k] / sol.cov[(col, col)].max(1e-300);
-            if var - own <= thr2 || (var - joint <= thr2 && own >= 0.1 * joint) {
-                let face = items[s.item].target.clone();
-                items[item].pushes.push(face);
-            }
-        }
-    }
-    for &(item, _) in &assumed_vars {
-        if !items[item].pushes.is_empty() {
-            items[item].passing = false;
-        }
-    }
-
-    for o in &m.openings {
-        for (field, fv) in o.fields() {
-            let (class, sigma, source, param) = if let Some(p) = &fv.param {
-                let pi = items
-                    .iter()
-                    .find(|i| i.kind == ItemKind::Parameter && i.target == *p)
-                    .unwrap();
-                (pi.class, pi.sigma, None, Some(p.clone()))
-            } else {
-                let src = fv.source.clone().unwrap_or_else(|| "unknown".into());
-                let s = fv.sigma.or_else(|| match src.as_str() {
-                    "tape" | "site" => Some(tape),
-                    other => m.references.get(other).map(Reference::sigma),
-                });
-                let class = if fv.value.is_none() || src == "unknown" {
-                    Class::Missing
-                } else if src == "assumed" {
-                    Class::Assumed
-                } else if s.is_some_and(|s| s <= thr) {
-                    Class::Measured
-                } else {
-                    Class::Missing
-                };
-                (class, s, Some(src), None)
-            };
-            items.push(Item {
-                id: format!("opening:{}.{field}", o.id),
-                kind: ItemKind::OpeningField,
-                target: o.id.clone(),
-                field: Some(field.to_string()),
-                class,
-                passing: class != Class::Missing,
-                value: fv.value,
-                sigma,
-                unit: "m",
-                source,
-                param,
-                pushes: vec![],
-            });
-        }
-    }
-    let param_passing: std::collections::HashMap<String, bool> = items
-        .iter()
-        .filter(|i| i.kind == ItemKind::Parameter)
-        .map(|i| (i.target.clone(), i.passing))
-        .collect();
-    for it in items.iter_mut() {
-        if let Some(p) = &it.param {
-            it.passing = param_passing[p];
-        }
-    }
+    face_items(m, sol, thr, &mut items, &mut solved);
+    let assumed = parameter_items(m, sol, thr, &mut items, &mut solved);
+    mark_pushes(sol, &mut items, &solved, &assumed, thr);
+    opening_items(m, thr, &mut items);
 
     let readings = suggest(m, sol, &items, &solved, thr);
-
-    let mut counts = Counts::default();
-    for it in &items {
-        match it.class {
-            Class::Measured => counts.measured += 1,
-            Class::Derived => counts.derived += 1,
-            Class::Assumed => counts.assumed += 1,
-            Class::Missing => counts.missing += 1,
-        }
-        counts.failing += !it.passing as usize;
-    }
+    let counts = Counts::of(&items);
     let failing: Vec<String> = items
         .iter()
         .filter(|i| !i.passing)
         .map(|i| i.id.clone())
         .collect();
-
     let unverified = m
         .constraints
         .iter()
@@ -473,7 +311,6 @@ fn report(m: &Measurements, sol: &Solution, full: &Solution) -> CheckReport {
         .filter(|(_, c)| c.source == "sketch" || is_reference_of_kind(m, &c.source, true))
         .map(|(i, c)| relation_ref(i, c))
         .collect();
-
     let stored: Vec<RelationRef> = m
         .constraints
         .iter()
@@ -481,8 +318,6 @@ fn report(m: &Measurements, sol: &Solution, full: &Solution) -> CheckReport {
         .filter(|(_, c)| c.basis == Basis::Candidate)
         .map(|(i, c)| relation_ref(i, c))
         .collect();
-    let near_collinear = near_collinear(m, full);
-
     let strained: Vec<Strained> = strain(m, sol)
         .into_iter()
         .filter(|s| s.sigmas >= STRAIN)
@@ -500,9 +335,223 @@ fn report(m: &Measurements, sol: &Solution, full: &Solution) -> CheckReport {
         unverified,
         candidates: Candidates {
             stored,
-            near_collinear,
+            near_collinear: near_collinear(m, full),
         },
         strained,
+    }
+}
+
+/// One item per face: measured when taped within the threshold, otherwise derived or missing by
+/// its solved sigma. Every face is a solved quantity.
+fn face_items(
+    m: &Measurements,
+    sol: &Solution,
+    thr: f64,
+    items: &mut Vec<Item>,
+    solved: &mut Vec<Solved>,
+) {
+    let tape = m.tape_sigma();
+    let taped: Vec<(&str, f64)> = m
+        .dimensions
+        .iter()
+        .filter_map(|d| match &d.target {
+            DimTarget::Length { face } => Some((face.as_str(), d.sigma.unwrap_or(tape))),
+            _ => None,
+        })
+        .collect();
+    for id in m.faces.keys() {
+        let (len, g) = sol.face_length(id).unwrap();
+        let sigma = sol.sigma(&g);
+        let tape_sigma = taped.iter().find(|(f, _)| f == id).map(|t| t.1);
+        let (class, source) = match tape_sigma {
+            Some(s) if s <= thr => (Class::Measured, Some("tape".to_string())),
+            _ if sigma <= thr => (Class::Derived, None),
+            _ => (Class::Missing, None),
+        };
+        solved.push(Solved {
+            item: items.len(),
+            g,
+            scale: 1.0,
+        });
+        items.push(Item {
+            value: Some(len),
+            sigma: Some(sigma),
+            source,
+            ..Item::new(ItemKind::FaceLength, id, None, class)
+        });
+    }
+}
+
+/// Longest face governed by each angle parameter: an angle's sigma in radians times this is the
+/// sideways error it puts on that face.
+fn angle_reach<'m>(m: &'m Measurements, sol: &Solution) -> HashMap<&'m str, f64> {
+    let mut reach = HashMap::new();
+    for c in m.constraints.iter().filter(|c| c.basis != Basis::Candidate) {
+        if let Relation::Angle { face, param } = &c.relation {
+            let name = parse_angle_param(param).map_or(param.as_str(), |p| p.0);
+            let len = sol.face_length(face).map_or(0.0, |l| l.0);
+            let e = reach.entry(name).or_insert(0.0);
+            *e = f64::max(*e, len);
+        }
+    }
+    reach
+}
+
+/// A parameter is measured when its prior comes from a reading within the threshold, derived
+/// when its solved sigma is, and assumed when declared so. `reach` turns an angle into metres.
+fn parameter_class(p: &Parameter, is_ref: bool, post: Option<f64>, reach: f64, thr: f64) -> Class {
+    let k = p.scale();
+    let prior_sigma = if p.fixed { Some(0.0) } else { p.sigma };
+    if p.source == "assumed" {
+        Class::Assumed
+    } else if (p.source == "tape" || p.source == "site" || is_ref)
+        && p.prior.is_some()
+        && prior_sigma.is_some_and(|s| s * k * reach <= thr)
+    {
+        Class::Measured
+    } else if post.is_some_and(|s| s * k * reach <= thr) {
+        Class::Derived
+    } else {
+        Class::Missing
+    }
+}
+
+/// One item per parameter. Estimated parameters not measured are solved quantities. Returns the
+/// item index and column of each estimated assumed parameter.
+fn parameter_items(
+    m: &Measurements,
+    sol: &Solution,
+    thr: f64,
+    items: &mut Vec<Item>,
+    solved: &mut Vec<Solved>,
+) -> Vec<(usize, usize)> {
+    let reaches = angle_reach(m, sol);
+    let mut assumed = Vec::new();
+    for (name, p) in &m.parameters {
+        let k = p.scale();
+        let deg = p.unit() == Unit::Deg;
+        let reach = match deg {
+            true => reaches.get(name.as_str()).copied().unwrap_or(1.0),
+            false => 1.0,
+        };
+        let col = match sol.param(name) {
+            Some((_, Some(col))) => Some(col),
+            _ => None,
+        };
+        let post = col.map(|col| sol.cov[(col, col)].max(0.0).sqrt() / k);
+        let is_ref = m.references.contains_key(&p.source);
+        let class = parameter_class(p, is_ref, post, reach, thr);
+        if let Some(col) = col {
+            if class == Class::Assumed {
+                assumed.push((items.len(), col));
+            }
+            if class != Class::Measured {
+                solved.push(Solved {
+                    item: items.len(),
+                    g: vec![(col, 1.0)],
+                    scale: reach,
+                });
+            }
+        }
+        let prior_sigma = if p.fixed { Some(0.0) } else { p.sigma };
+        items.push(Item {
+            value: sol.param(name).map(|(v, _)| v / k),
+            sigma: post.or(prior_sigma),
+            unit: if deg { "deg" } else { "m" },
+            source: Some(p.source.clone()),
+            ..Item::new(ItemKind::Parameter, name, None, class)
+        });
+    }
+    assumed
+}
+
+/// Marks an assumed parameter failing when it pushes a failing face over the threshold:
+/// conditioning on the parameter alone brings the face under, or conditioning on all assumptions
+/// does and this one carries a tenth or more of that reduction.
+fn mark_pushes(
+    sol: &Solution,
+    items: &mut [Item],
+    solved: &[Solved],
+    assumed: &[(usize, usize)],
+    thr: f64,
+) {
+    if assumed.is_empty() {
+        return;
+    }
+    let thr2 = thr * thr;
+    let cols: Vec<usize> = assumed.iter().map(|a| a.1).collect();
+    let caa_inv =
+        DMatrix::from_fn(cols.len(), cols.len(), |i, j| sol.cov[(cols[i], cols[j])]).try_inverse();
+    for s in solved {
+        let var = quad(&sol.cov, &s.g);
+        if items[s.item].kind != ItemKind::FaceLength || var <= thr2 {
+            continue;
+        }
+        let u = cov_times(&sol.cov, &s.g);
+        let w = DVector::from_iterator(cols.len(), cols.iter().map(|&c| u[c]));
+        let joint = caa_inv
+            .as_ref()
+            .map_or(0.0, |inv| (w.transpose() * inv * &w)[(0, 0)]);
+        for (k, &(item, col)) in assumed.iter().enumerate() {
+            let own = w[k] * w[k] / sol.cov[(col, col)].max(1e-300);
+            if var - own <= thr2 || (var - joint <= thr2 && own >= 0.1 * joint) {
+                let face = items[s.item].target.clone();
+                items[item].pushes.push(face);
+            }
+        }
+    }
+    for &(item, _) in assumed {
+        if !items[item].pushes.is_empty() {
+            items[item].passing = false;
+        }
+    }
+}
+
+/// One item per opening field. A field set from a parameter takes that parameter's class and
+/// passes when it does.
+fn opening_items(m: &Measurements, thr: f64, items: &mut Vec<Item>) {
+    let tape = m.tape_sigma();
+    let params: HashMap<String, (Class, Option<f64>, bool)> = items
+        .iter()
+        .filter(|i| i.kind == ItemKind::Parameter)
+        .map(|i| (i.target.clone(), (i.class, i.sigma, i.passing)))
+        .collect();
+    for o in &m.openings {
+        for (field, fv) in o.fields() {
+            let it = if let Some(p) = &fv.param {
+                let (class, sigma, passing) = params[p];
+                Item {
+                    sigma,
+                    param: Some(p.clone()),
+                    passing,
+                    ..Item::new(ItemKind::OpeningField, &o.id, Some(field), class)
+                }
+            } else {
+                let src = fv.source.clone().unwrap_or_else(|| "unknown".into());
+                let s = fv.sigma.or_else(|| match src.as_str() {
+                    "tape" | "site" => Some(tape),
+                    other => m.references.get(other).map(Reference::sigma),
+                });
+                let class = if fv.value.is_none() || src == "unknown" {
+                    Class::Missing
+                } else if src == "assumed" {
+                    Class::Assumed
+                } else if s.is_some_and(|s| s <= thr) {
+                    Class::Measured
+                } else {
+                    Class::Missing
+                };
+                Item {
+                    sigma: s,
+                    source: Some(src),
+                    ..Item::new(ItemKind::OpeningField, &o.id, Some(field), class)
+                }
+            };
+            items.push(Item {
+                value: fv.value,
+                ..it
+            });
+        }
     }
 }
 
@@ -516,24 +565,33 @@ fn suggest(
     thr: f64,
 ) -> Vec<Step> {
     let tape = m.tape_sigma();
-    let thr2 = thr * thr;
-    let mut cands: Vec<Candidate> = Vec::new();
-    for it in items
+    let cands = candidates(m, sol, items, tape);
+    let mut steps = greedy_steps(sol, items, solved, cands, thr);
+    steps.extend(direct_steps(items, solved, tape));
+    steps
+}
+
+fn reading(kind: ItemKind, target: &str, sigma: f64) -> Reading {
+    Reading {
+        kind,
+        target: target.to_string(),
+        field: None,
+        sigma,
+        resolves: vec![],
+    }
+}
+
+/// Readings the greedy search may pick: tape any face not already measured, or any estimated
+/// length parameter not already measured.
+fn candidates(m: &Measurements, sol: &Solution, items: &[Item], tape: f64) -> Vec<Candidate> {
+    let mut cands: Vec<Candidate> = items
         .iter()
         .filter(|i| i.kind == ItemKind::FaceLength && i.class != Class::Measured)
-    {
-        let (_, g) = sol.face_length(&it.target).unwrap();
-        cands.push(Candidate {
-            reading: Reading {
-                kind: ItemKind::FaceLength,
-                target: it.target.clone(),
-                field: None,
-                sigma: tape,
-                resolves: vec![],
-            },
-            h: g,
-        });
-    }
+        .map(|it| Candidate {
+            reading: reading(ItemKind::FaceLength, &it.target, tape),
+            h: sol.face_length(&it.target).unwrap().1,
+        })
+        .collect();
     for (name, p) in &m.parameters {
         let item = items
             .iter()
@@ -543,52 +601,66 @@ fn suggest(
             (sol.param(name), p.unit(), item.class == Class::Measured)
         {
             cands.push(Candidate {
-                reading: Reading {
-                    kind: ItemKind::Parameter,
-                    target: name.clone(),
-                    field: None,
-                    sigma: tape,
-                    resolves: vec![],
-                },
+                reading: reading(ItemKind::Parameter, name, tape),
                 h: vec![(col, 1.0)],
             });
         }
     }
+    cands
+}
 
+fn sigma_of(cov: &DMatrix<f64>, s: &Solved) -> f64 {
+    quad(cov, &s.g).sqrt() * s.scale
+}
+
+/// Failing items left, and their summed excess sigma, after candidate `idx` is read.
+fn score(cov: &DMatrix<f64>, idx: usize, c: &Candidate, fails: &[&Solved], thr: f64) -> Scored {
+    let u = cov_times(cov, &c.h);
+    let s = sparse_dot(&c.h, &u) + c.reading.sigma * c.reading.sigma;
+    let mut failing_after = 0;
+    let mut excess_after = 0.0;
+    let mut resolves = Vec::new();
+    for f in fails {
+        let gu = sparse_dot(&f.g, &u);
+        let var = (quad(cov, &f.g) - gu * gu / s).max(0.0);
+        let sig = var.sqrt() * f.scale;
+        if sig * sig > thr * thr {
+            failing_after += 1;
+            excess_after += sig - thr;
+        } else {
+            resolves.push(f.item);
+        }
+    }
+    Scored {
+        idx,
+        failing_after,
+        excess_after,
+        resolves,
+    }
+}
+
+/// Repeatedly takes the candidate that leaves the fewest failing solved items, then the least
+/// excess sigma, and conditions the covariance on it; stops when no candidate makes progress.
+fn greedy_steps(
+    sol: &Solution,
+    items: &[Item],
+    solved: &[Solved],
+    mut cands: Vec<Candidate>,
+    thr: f64,
+) -> Vec<Step> {
     let mut cov = sol.cov.clone();
     let mut steps = Vec::new();
-    let sigma_of = |cov: &DMatrix<f64>, s: &Solved| quad(cov, &s.g).sqrt() * s.scale;
     for _ in 0..200 {
         let fails: Vec<&Solved> = solved.iter().filter(|s| sigma_of(&cov, s) > thr).collect();
         if fails.is_empty() || cands.is_empty() {
             break;
         }
         let excess_before: f64 = fails.iter().map(|s| sigma_of(&cov, s) - thr).sum();
-        let mut scored: Vec<Scored> = Vec::with_capacity(cands.len());
-        for (idx, c) in cands.iter().enumerate() {
-            let u = cov_times(&cov, &c.h);
-            let s = sparse_dot(&c.h, &u) + c.reading.sigma * c.reading.sigma;
-            let mut failing_after = 0;
-            let mut excess_after = 0.0;
-            let mut resolves = Vec::new();
-            for f in &fails {
-                let gu = sparse_dot(&f.g, &u);
-                let var = (quad(&cov, &f.g) - gu * gu / s).max(0.0);
-                let sig = var.sqrt() * f.scale;
-                if sig * sig > thr2 {
-                    failing_after += 1;
-                    excess_after += sig - thr;
-                } else {
-                    resolves.push(f.item);
-                }
-            }
-            scored.push(Scored {
-                idx,
-                failing_after,
-                excess_after,
-                resolves,
-            });
-        }
+        let mut scored: Vec<Scored> = cands
+            .iter()
+            .enumerate()
+            .map(|(idx, c)| score(&cov, idx, c, &fails, thr))
+            .collect();
         scored.sort_by(|a, b| {
             a.failing_after
                 .cmp(&b.failing_after)
@@ -626,14 +698,25 @@ fn suggest(
             failing_after,
         });
     }
+    steps
+}
 
+/// One reading per failing item that is not solved: an opening field, or a parameter, which also
+/// resolves the opening fields that take their value from it.
+fn direct_steps(items: &[Item], solved: &[Solved], tape: f64) -> Vec<Step> {
+    let direct = |reading: Reading| Step {
+        reading,
+        alternatives: vec![],
+        failing_after: 0,
+    };
     let solved_items: Vec<usize> = solved.iter().map(|s| s.item).collect();
     let solved_params: Vec<&str> = solved_items
         .iter()
         .filter(|&&i| items[i].kind == ItemKind::Parameter)
         .map(|&i| items[i].target.as_str())
         .collect();
-    let mut by_param: indexmap::IndexMap<String, Vec<String>> = indexmap::IndexMap::new();
+    let mut steps = Vec::new();
+    let mut by_param: IndexMap<String, Vec<String>> = IndexMap::new();
     for (_, it) in items
         .iter()
         .enumerate()
@@ -643,44 +726,28 @@ fn suggest(
             if !solved_params.contains(&p.as_str()) {
                 by_param.entry(p.clone()).or_default().push(it.id.clone());
             }
-            continue;
-        }
-        if it.kind == ItemKind::Parameter {
+        } else if it.kind == ItemKind::Parameter {
             by_param
                 .entry(it.target.clone())
                 .or_default()
                 .insert(0, it.id.clone());
-            continue;
-        }
-        steps.push(Step {
-            reading: Reading {
-                kind: it.kind,
-                target: it.target.clone(),
+        } else {
+            steps.push(direct(Reading {
                 field: it.field.clone(),
-                sigma: tape,
                 resolves: vec![it.id.clone()],
-            },
-            alternatives: vec![],
-            failing_after: 0,
-        });
+                ..reading(it.kind, &it.target, tape)
+            }));
+        }
     }
-    for (p, resolves) in by_param {
-        let mut resolves = resolves;
+    for (p, mut resolves) in by_param {
         let pid = format!("parameter:{p}");
         if !resolves.contains(&pid) {
             resolves.insert(0, pid);
         }
-        steps.push(Step {
-            reading: Reading {
-                kind: ItemKind::Parameter,
-                target: p,
-                field: None,
-                sigma: tape,
-                resolves,
-            },
-            alternatives: vec![],
-            failing_after: 0,
-        });
+        steps.push(direct(Reading {
+            resolves,
+            ..reading(ItemKind::Parameter, &p, tape)
+        }));
     }
     steps
 }
