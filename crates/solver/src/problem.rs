@@ -169,203 +169,224 @@ pub(crate) fn image_metres(p: &PlanImage) -> IndexMap<String, [f64; 2]> {
         .collect()
 }
 
-impl Problem {
-    pub fn build(m: &Measurements, opt: &SolveOptions) -> Result<Problem, Error> {
-        let mut corners = IndexMap::new();
-        for c in m.sketch.keys() {
-            if m.rooms.values().any(|r| r.corners.contains(c)) {
-                let i = corners.len();
-                corners.insert(c.clone(), i);
-            }
+/// Constraints the solve applies, with their index in `m.constraints`.
+fn applied(m: &Measurements) -> impl Iterator<Item = (usize, &Constraint)> {
+    m.constraints
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.basis != Basis::Candidate)
+}
+
+/// Every sketched corner that belongs to a room, in sketch order.
+fn index_corners(m: &Measurements) -> Result<IndexMap<String, usize>, Error> {
+    let mut corners = IndexMap::new();
+    for c in m.sketch.keys() {
+        if m.rooms.values().any(|r| r.corners.contains(c)) {
+            let i = corners.len();
+            corners.insert(c.clone(), i);
         }
-        for c in m
-            .constraints
-            .iter()
-            .filter(|c| c.basis != Basis::Candidate)
-            .flat_map(|c| c.relation.subjects())
-        {
-            if !m.faces.contains_key(&c) && !corners.contains_key(&c) {
-                return Err(Error::Model(format!(
-                    "corner {c} is in a constraint but in no room"
-                )));
-            }
+    }
+    for c in applied(m).flat_map(|(_, c)| c.relation.subjects()) {
+        if !m.faces.contains_key(&c) && !corners.contains_key(&c) {
+            return Err(Error::Model(format!(
+                "corner {c} is in a constraint but in no room"
+            )));
         }
-        let mut faces = IndexMap::new();
-        for (id, f) in &m.faces {
+    }
+    Ok(corners)
+}
+
+/// Each face's corner columns, and whether it runs the same way as its room's corner list.
+fn index_faces(m: &Measurements, corners: &IndexMap<String, usize>) -> IndexMap<String, FaceIx> {
+    m.faces
+        .iter()
+        .map(|(id, f)| {
             let room = &m.rooms[&f.room];
             let n = room.corners.len();
             let ia = room.corners.iter().position(|c| *c == f.from).unwrap();
-            let fwd = room.corners[(ia + 1) % n] == f.to;
-            faces.insert(
-                id.clone(),
-                FaceIx {
-                    a: corners[&f.from],
-                    b: corners[&f.to],
-                    fwd,
-                },
-            );
-        }
-
-        let applied: Vec<(usize, &Constraint)> = m
-            .constraints
-            .iter()
-            .enumerate()
-            .filter(|(_, c)| c.basis != Basis::Candidate)
-            .collect();
-        let mut used: Vec<&str> = Vec::new();
-        for (_, c) in &applied {
-            match &c.relation {
-                Relation::Angle { param, .. } => used.push(parse_angle_param(param).unwrap().0),
-                Relation::ParallelOffset { thickness, .. } => used.push(thickness),
-                Relation::PointOnFace {
-                    offset: Some(o), ..
-                } => used.push(o),
-                _ => {}
-            }
-        }
-
-        let mut n = 2 * corners.len();
-        let mut x0: Vec<f64> = corners.keys().flat_map(|c| m.sketch[c]).collect();
-        let mut params = IndexMap::new();
-        for (name, p) in &m.parameters {
-            let k = p.scale();
-            let held = p.prior.map(|v| PVal::Const(v * k));
-            let pv = if p.fixed || !used.contains(&name.as_str()) {
-                held
-            } else {
-                let init = p.initial.or(p.prior).ok_or_else(|| {
-                    Error::Model(format!(
-                        "parameter {name} is used but has no prior or initial value"
-                    ))
-                })?;
-                x0.push(init * k);
-                n += 1;
-                Some(PVal::Var(n - 1))
+            let fx = FaceIx {
+                a: corners[&f.from],
+                b: corners[&f.to],
+                fwd: room.corners[(ia + 1) % n] == f.to,
             };
-            match pv {
-                Some(v) => {
-                    params.insert(name.clone(), v);
-                }
-                None if used.contains(&name.as_str()) => {
-                    return Err(Error::Model(format!(
-                        "parameter {name} is fixed but has no prior"
-                    )));
-                }
-                None => {}
+            (id.clone(), fx)
+        })
+        .collect()
+}
+
+/// A parameter is estimated when an applied constraint uses it and it is not fixed; otherwise it
+/// is held at its prior. Appends each estimated parameter's starting value to `x0`.
+fn index_parameters(m: &Measurements, x0: &mut Vec<f64>) -> Result<IndexMap<String, PVal>, Error> {
+    let used: Vec<&str> = applied(m)
+        .filter_map(|(_, c)| match &c.relation {
+            Relation::Angle { param, .. } => Some(parse_angle_param(param).unwrap().0),
+            Relation::ParallelOffset { thickness, .. } => Some(thickness.as_str()),
+            Relation::PointOnFace {
+                offset: Some(o), ..
+            } => Some(o.as_str()),
+            _ => None,
+        })
+        .collect();
+    let mut params = IndexMap::new();
+    for (name, p) in &m.parameters {
+        let k = p.scale();
+        let is_used = used.contains(&name.as_str());
+        let pv = if p.fixed || !is_used {
+            p.prior.map(|v| PVal::Const(v * k))
+        } else {
+            let init = p.initial.or(p.prior).ok_or_else(|| {
+                Error::Model(format!(
+                    "parameter {name} is used but has no prior or initial value"
+                ))
+            })?;
+            x0.push(init * k);
+            Some(PVal::Var(x0.len() - 1))
+        };
+        match pv {
+            Some(v) => {
+                params.insert(name.clone(), v);
             }
-        }
-
-        let mut maps = IndexMap::new();
-        for (id, r) in &m.references {
-            if let Reference::OccupancyMap(om) = r {
-                let phi = om.initial.rotation_deg.to_radians();
-                let s = om.initial.scale;
-                let (c, sn) = (phi.cos(), phi.sin());
-                let o = om.initial.origin_at;
-                x0.extend([
-                    phi,
-                    -s * (c * o[0] - sn * o[1]),
-                    -s * (sn * o[0] + c * o[1]),
-                    s,
-                ]);
-                maps.insert(id.clone(), n);
-                n += 4;
+            None if is_used => {
+                return Err(Error::Model(format!(
+                    "parameter {name} is fixed but has no prior"
+                )));
             }
+            None => {}
         }
+    }
+    Ok(params)
+}
 
-        let mut image_lengths = IndexMap::new();
-        let mut residuals = Vec::new();
-        let sig = &m.settings.sigma;
-        let o = corners[&m.settings.origin.corner];
-        for axis in 0..2 {
-            residuals.push(Residual {
-                kind: Kind::Fix {
-                    col: 2 * o + axis,
-                    value: 0.0,
-                },
-                sigma: m.settings.origin.sigma,
-                origin: ResidualOrigin::Origin,
-            });
+/// Appends each occupancy map's starting transform `[rotation, tx, ty, scale]` to `x0` and
+/// returns its base column.
+fn index_maps(m: &Measurements, x0: &mut Vec<f64>) -> IndexMap<String, usize> {
+    let mut maps = IndexMap::new();
+    for (id, r) in &m.references {
+        if let Reference::OccupancyMap(om) = r {
+            let phi = om.initial.rotation_deg.to_radians();
+            let s = om.initial.scale;
+            let (c, sn) = (phi.cos(), phi.sin());
+            let o = om.initial.origin_at;
+            maps.insert(id.clone(), x0.len());
+            x0.extend([
+                phi,
+                -s * (c * o[0] - sn * o[1]),
+                -s * (sn * o[0] + c * o[1]),
+                s,
+            ]);
         }
+    }
+    maps
+}
 
-        let face_line = |f: &str, q: [usize; 2], sign: bool, off: PVal| {
-            let fx = faces[f];
-            let s = if sign {
+impl Problem {
+    /// Compiles the measurements into unknowns, their starting values and whitened residuals. The
+    /// unknowns are every room corner, then each estimated parameter, then four per occupancy map.
+    pub fn build(m: &Measurements, opt: &SolveOptions) -> Result<Problem, Error> {
+        let corners = index_corners(m)?;
+        let faces = index_faces(m, &corners);
+        let mut x0: Vec<f64> = corners.keys().flat_map(|c| m.sketch[c]).collect();
+        let params = index_parameters(m, &mut x0)?;
+        let maps = index_maps(m, &mut x0);
+        let mut p = Problem {
+            corners,
+            faces,
+            params,
+            maps,
+            n: x0.len(),
+            x0,
+            residuals: Vec::new(),
+            image_lengths: IndexMap::new(),
+        };
+        p.add_origin(m);
+        p.add_constraints(m);
+        let taped = p.add_dimensions(m);
+        p.add_references(m, opt, &taped);
+        p.add_priors(m);
+        if let Some(s) = opt.sketch_sigma {
+            p.add_sketch(m, s);
+        }
+        Ok(p)
+    }
+
+    fn push(&mut self, kind: Kind, sigma: f64, origin: ResidualOrigin) {
+        self.residuals.push(Residual {
+            kind,
+            sigma,
+            origin,
+        });
+    }
+
+    /// Distance of corners `q` (their midpoint) from a face's line, less `off`: signed outward
+    /// when `outward`, unsigned otherwise.
+    fn face_line(&self, f: &str, q: [usize; 2], outward: bool, off: PVal) -> Kind {
+        let fx = self.faces[f];
+        Kind::Offset {
+            la: fx.a,
+            lb: fx.b,
+            sign: if outward {
                 Sign::Out { fwd: fx.fwd }
             } else {
                 Sign::Abs
+            },
+            o: fx.a,
+            q,
+            off,
+        }
+    }
+
+    fn add_origin(&mut self, m: &Measurements) {
+        let o = self.corners[&m.settings.origin.corner];
+        for axis in 0..2 {
+            let kind = Kind::Fix {
+                col: 2 * o + axis,
+                value: 0.0,
             };
-            Kind::Offset {
-                la: fx.a,
-                lb: fx.b,
-                sign: s,
-                o: fx.a,
-                q,
-                off,
-            }
-        };
-        let pval = |name: &str| params[name];
-        for (ci, c) in &applied {
-            let sigma = |default: f64| {
-                if c.basis == Basis::Assumed {
-                    c.sigma.unwrap()
-                } else {
-                    default
-                }
+            self.push(kind, m.settings.origin.sigma, ResidualOrigin::Origin);
+        }
+    }
+
+    fn add_constraints(&mut self, m: &Measurements) {
+        let sig = &m.settings.sigma;
+        for (ci, c) in applied(m) {
+            let sigma = |default: f64| match c.basis {
+                Basis::Assumed => c.sigma.unwrap(),
+                _ => default,
             };
-            let mut push = |kind: Kind, s: f64| {
-                residuals.push(Residual {
-                    kind,
-                    sigma: s,
-                    origin: ResidualOrigin::Constraint(*ci),
-                })
-            };
-            match &c.relation {
+            let origin = || ResidualOrigin::Constraint(ci);
+            let pval = |name: &str| self.params[name];
+            let kinds: Vec<(Kind, f64)> = match &c.relation {
                 Relation::Horizontal { face, points } | Relation::Vertical { face, points } => {
-                    let axis = if matches!(c.relation, Relation::Horizontal { .. }) {
-                        1
-                    } else {
-                        0
+                    let axis = match c.relation {
+                        Relation::Horizontal { .. } => 1,
+                        _ => 0,
                     };
                     let (a, b) = match (face, points) {
-                        (Some(f), _) => (faces[f].a, faces[f].b),
-                        (None, Some([p, q])) => (corners[p], corners[q]),
+                        (Some(f), _) => (self.faces[f].a, self.faces[f].b),
+                        (None, Some([p, q])) => (self.corners[p], self.corners[q]),
                         _ => unreachable!(),
                     };
-                    push(Kind::Level { a, b, axis }, sigma(sig.direction));
+                    vec![(Kind::Level { a, b, axis }, sigma(sig.direction))]
                 }
                 Relation::Angle { face, param } => {
                     let (name, off) = parse_angle_param(param).unwrap();
-                    let fx = faces[face];
-                    let k = m.parameters[name].scale();
-                    push(
-                        Kind::Angle {
-                            a: fx.a,
-                            b: fx.b,
-                            theta: pval(name),
-                            offset: off * k,
-                        },
-                        sigma(sig.direction),
-                    );
+                    let fx = self.faces[face];
+                    let theta = pval(name);
+                    let offset = off * m.parameters[name].scale();
+                    let kind = Kind::Angle {
+                        a: fx.a,
+                        b: fx.b,
+                        theta,
+                        offset,
+                    };
+                    vec![(kind, sigma(sig.direction))]
                 }
                 Relation::ParallelOffset {
                     faces: [fa, fb],
                     thickness,
-                } => {
-                    for q in [faces[fb].a, faces[fb].b] {
-                        push(
-                            face_line(fa, [q, q], true, pval(thickness)),
-                            sigma(sig.offset),
-                        );
-                    }
-                }
+                } => self.corners_on_line(fa, fb, pval(thickness), sigma(sig.offset)),
                 Relation::Collinear { faces: [fa, fb] } => {
-                    for q in [faces[fb].a, faces[fb].b] {
-                        push(
-                            face_line(fa, [q, q], true, PVal::Const(0.0)),
-                            sigma(sig.offset),
-                        );
-                    }
+                    self.corners_on_line(fa, fb, PVal::Const(0.0), sigma(sig.offset))
                 }
                 Relation::PointOnFace {
                     point,
@@ -373,137 +394,150 @@ impl Problem {
                     offset,
                 } => {
                     let off = offset.as_deref().map_or(PVal::Const(0.0), pval);
-                    push(
-                        face_line(face, [corners[point]; 2], true, off),
-                        sigma(sig.offset),
-                    );
+                    let q = [self.corners[point]; 2];
+                    vec![(self.face_line(face, q, true, off), sigma(sig.offset))]
                 }
+            };
+            for (kind, s) in kinds {
+                self.push(kind, s, origin());
             }
         }
+    }
 
-        let mut taped: Vec<&str> = Vec::new();
+    /// Both corners of face `fb` on face `fa`'s line moved outward by `off`.
+    fn corners_on_line(&self, fa: &str, fb: &str, off: PVal, sigma: f64) -> Vec<(Kind, f64)> {
+        let fx = self.faces[fb];
+        [fx.a, fx.b]
+            .into_iter()
+            .map(|q| (self.face_line(fa, [q, q], true, off), sigma))
+            .collect()
+    }
+
+    /// Adds the taped dimensions and returns the faces with a taped length.
+    fn add_dimensions<'m>(&mut self, m: &'m Measurements) -> Vec<&'m str> {
+        let mut taped = Vec::new();
         for (di, d) in m.dimensions.iter().enumerate() {
-            let s = d.sigma.unwrap_or(sig.tape);
-            let origin = ResidualOrigin::Dimension(di);
-            match &d.target {
+            let s = d.sigma.unwrap_or(m.settings.sigma.tape);
+            let kind = match &d.target {
                 DimTarget::Length { face } => {
-                    taped.push(face);
-                    let fx = faces[face];
-                    residuals.push(Residual {
-                        kind: Kind::Length {
-                            a: fx.a,
-                            b: fx.b,
-                            value: d.value,
-                        },
-                        sigma: s,
-                        origin,
-                    });
+                    taped.push(face.as_str());
+                    let fx = self.faces[face];
+                    Kind::Length {
+                        a: fx.a,
+                        b: fx.b,
+                        value: d.value,
+                    }
                 }
                 DimTarget::Distance { from, to } => {
-                    let q = match faces.get(to) {
+                    let q = match self.faces.get(to) {
                         Some(t) => [t.a, t.b],
-                        None => [corners[to]; 2],
+                        None => [self.corners[to]; 2],
                     };
-                    residuals.push(Residual {
-                        kind: face_line(from, q, false, PVal::Const(d.value)),
-                        sigma: s,
-                        origin,
-                    });
+                    self.face_line(from, q, false, PVal::Const(d.value))
                 }
-            }
+            };
+            self.push(kind, s, ResidualOrigin::Dimension(di));
         }
+        taped
+    }
 
+    fn add_references(&mut self, m: &Measurements, opt: &SolveOptions, taped: &[&str]) {
         let mut first_image = true;
         for (rid, r) in &m.references {
             match r {
                 Reference::PlanImage(p) => {
-                    let pm = image_metres(p);
-                    for (fid, f) in &m.faces {
-                        let (Some(a), Some(b)) = (pm.get(&f.from), pm.get(&f.to)) else {
-                            continue;
-                        };
-                        let len = (b[0] - a[0]).hypot(b[1] - a[1]);
-                        if first_image {
-                            image_lengths.insert(fid.clone(), len);
-                        }
-                        if opt.plan_image_lengths && !taped.contains(&fid.as_str()) {
-                            let fx = faces[fid];
-                            residuals.push(Residual {
-                                kind: Kind::Length {
-                                    a: fx.a,
-                                    b: fx.b,
-                                    value: len,
-                                },
-                                sigma: p.sigma,
-                                origin: ResidualOrigin::PlanLength {
-                                    reference: rid.clone(),
-                                    face: fid.clone(),
-                                },
-                            });
-                        }
-                    }
+                    self.add_plan_image(m, rid, p, first_image, opt.plan_image_lengths, taped);
                     first_image = false;
                 }
-                Reference::OccupancyMap(om) => {
-                    let col = maps[rid];
-                    for (si, seg) in om.segments.iter().enumerate() {
-                        let nm = line_normal(seg.a, seg.b);
-                        let c1 = nm[0] * seg.a[0] + nm[1] * seg.a[1];
-                        let fx = faces[&seg.face];
-                        for q in [fx.a, fx.b] {
-                            residuals.push(Residual {
-                                kind: Kind::Segment { col, nm, c1, q },
-                                sigma: om.sigma,
-                                origin: ResidualOrigin::Segment {
-                                    reference: rid.clone(),
-                                    index: si,
-                                },
-                            });
-                        }
+                Reference::OccupancyMap(om) => self.add_occupancy_map(rid, om),
+            }
+        }
+    }
+
+    /// Records the scaled length of every face with both corners picked; when `apply`, fits each
+    /// untaped one.
+    fn add_plan_image(
+        &mut self,
+        m: &Measurements,
+        rid: &str,
+        p: &PlanImage,
+        record: bool,
+        apply: bool,
+        taped: &[&str],
+    ) {
+        let pm = image_metres(p);
+        for (fid, f) in &m.faces {
+            let (Some(a), Some(b)) = (pm.get(&f.from), pm.get(&f.to)) else {
+                continue;
+            };
+            let len = (b[0] - a[0]).hypot(b[1] - a[1]);
+            if record {
+                self.image_lengths.insert(fid.clone(), len);
+            }
+            if apply && !taped.contains(&fid.as_str()) {
+                let fx = self.faces[fid];
+                let kind = Kind::Length {
+                    a: fx.a,
+                    b: fx.b,
+                    value: len,
+                };
+                let origin = ResidualOrigin::PlanLength {
+                    reference: rid.to_string(),
+                    face: fid.clone(),
+                };
+                self.push(kind, p.sigma, origin);
+            }
+        }
+    }
+
+    fn add_occupancy_map(&mut self, rid: &str, om: &OccupancyMap) {
+        let col = self.maps[rid];
+        for (si, seg) in om.segments.iter().enumerate() {
+            let nm = line_normal(seg.a, seg.b);
+            let c1 = nm[0] * seg.a[0] + nm[1] * seg.a[1];
+            let fx = self.faces[&seg.face];
+            for q in [fx.a, fx.b] {
+                let origin = ResidualOrigin::Segment {
+                    reference: rid.to_string(),
+                    index: si,
+                };
+                self.push(Kind::Segment { col, nm, c1, q }, om.sigma, origin);
+            }
+        }
+    }
+
+    fn add_priors(&mut self, m: &Measurements) {
+        let priors: Vec<(usize, f64, f64, String)> = self
+            .params
+            .iter()
+            .filter_map(|(name, pv)| {
+                let p = &m.parameters[name];
+                match (*pv, p.prior, p.sigma) {
+                    (PVal::Var(col), Some(prior), Some(s)) => {
+                        Some((col, prior * p.scale(), s * p.scale(), name.clone()))
                     }
+                    _ => None,
                 }
+            })
+            .collect();
+        for (col, value, sigma, name) in priors {
+            let origin = ResidualOrigin::Prior(name);
+            self.push(Kind::Fix { col, value }, sigma, origin);
+        }
+    }
+
+    fn add_sketch(&mut self, m: &Measurements, sigma: f64) {
+        let corners: Vec<(String, usize)> =
+            self.corners.iter().map(|(c, &i)| (c.clone(), i)).collect();
+        for (c, i) in corners {
+            for axis in 0..2 {
+                let kind = Kind::Fix {
+                    col: 2 * i + axis,
+                    value: m.sketch[&c][axis],
+                };
+                self.push(kind, sigma, ResidualOrigin::Sketch(c.clone()));
             }
         }
-
-        for (name, pv) in &params {
-            let p = &m.parameters[name];
-            if let (PVal::Var(col), Some(prior), Some(s)) = (*pv, p.prior, p.sigma) {
-                residuals.push(Residual {
-                    kind: Kind::Fix {
-                        col,
-                        value: prior * p.scale(),
-                    },
-                    sigma: s * p.scale(),
-                    origin: ResidualOrigin::Prior(name.clone()),
-                });
-            }
-        }
-
-        if let Some(s) = opt.sketch_sigma {
-            for (c, &i) in &corners {
-                for axis in 0..2 {
-                    residuals.push(Residual {
-                        kind: Kind::Fix {
-                            col: 2 * i + axis,
-                            value: m.sketch[c][axis],
-                        },
-                        sigma: s,
-                        origin: ResidualOrigin::Sketch(c.clone()),
-                    });
-                }
-            }
-        }
-
-        Ok(Problem {
-            corners,
-            faces,
-            params,
-            maps,
-            n,
-            x0,
-            residuals,
-            image_lengths,
-        })
     }
 
     pub fn corner(x: &[f64], c: usize) -> [f64; 2] {
