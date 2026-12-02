@@ -3,6 +3,7 @@
 use serde_json::{json, Map, Value};
 
 use crate::model::*;
+use crate::problem::ResidualOrigin;
 use crate::solve::Solution;
 
 type P = [f64; 2];
@@ -138,6 +139,35 @@ pub fn distance(m: &Measurements, sol: &Solution, from: &str, to: &str) -> f64 {
     (n[0] * w[0] + n[1] * w[1]).abs()
 }
 
+/// What measures a face directly, in the order the solve meets it: the source kind of a length
+/// reading, `occupancy_map` for a lidar segment on the face, `plan_image` for a plan-image length.
+fn evidence(m: &Measurements, sol: &Solution, face: &str) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    for (origin, _) in sol.residual_origins() {
+        let kind = match origin {
+            ResidualOrigin::Dimension(i) => {
+                let d = &m.dimensions[*i];
+                match (&d.target, m.evidence(&d.source)) {
+                    (DimTarget::Length { face: f }, Some(Evidence::Source(k))) if f == face => {
+                        k.as_str()
+                    }
+                    _ => continue,
+                }
+            }
+            ResidualOrigin::Segment { reference, index } => match &m.references[reference] {
+                Reference::OccupancyMap(om) if om.segments[*index].face == face => "occupancy_map",
+                _ => continue,
+            },
+            ResidualOrigin::PlanLength { face: f, .. } if f == face => "plan_image",
+            _ => continue,
+        };
+        if !out.contains(&kind) {
+            out.push(kind);
+        }
+    }
+    out
+}
+
 fn taped_length(m: &Measurements, face: &str) -> Option<f64> {
     m.dimensions.iter().find_map(|d| match &d.target {
         DimTarget::Length { face: f } if f == face => Some(d.value),
@@ -193,6 +223,7 @@ fn edges_json(m: &Measurements, sol: &Solution) -> Map<String, Value> {
                 "length": len,
                 "sigma": sol.sigma(&g),
                 "photo": sol.image_length(id),
+                "evidence": evidence(m, sol, id),
                 "thickness": thickness(m, sol, f),
                 "kind": f.kind,
             });
@@ -215,7 +246,7 @@ fn rooms_json(m: &Measurements, sol: &Solution, kind: RoomKind) -> Map<String, V
             let room = json!({
                 "poly": poly,
                 "area": polygon_area(&poly),
-                "plan2020": areas.and_then(|a| a.get(id)),
+                "image_area": areas.and_then(|a| a.get(id)),
             });
             (r.name.clone(), room)
         })

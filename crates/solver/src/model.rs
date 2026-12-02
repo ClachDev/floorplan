@@ -55,6 +55,18 @@ pub enum SourceKind {
     Sketch,
 }
 
+impl SourceKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SourceKind::Tape => "tape",
+            SourceKind::Site => "site",
+            SourceKind::Assumed => "assumed",
+            SourceKind::Unknown => "unknown",
+            SourceKind::Sketch => "sketch",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Source {
     pub kind: SourceKind,

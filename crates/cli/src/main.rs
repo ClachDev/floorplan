@@ -320,21 +320,29 @@ fn print_solve(
     Ok(())
 }
 
-/// Each face's taped, solved and plan-image length; flags faces held only by the lidar or the plan.
+/// Each face's taped, solved and plan-image length, and the readings on it: `-` when only relations
+/// to other faces fix it.
 fn print_edges(w: &mut impl Write, plan: &Value) -> io::Result<()> {
     writeln!(
         w,
-        "{:6} {:3} {:>7} {:>7} {:>6} {:>6}",
+        "{:6} {:3} {:>7} {:>7} {:>6} {:>6}  evidence",
         "edge", "dir", "taped", "solved", "sigma", "photo"
     )?;
     for (name, e) in plan["edges"].as_object().unwrap() {
         let s = num(&e["sigma"]);
-        let flag = if s < 0.03 {
-            ""
-        } else if s > 0.08 {
-            "  <- photo only"
-        } else {
-            "  <- lidar"
+        let evidence: Vec<&str> = e["evidence"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| match v.as_str().unwrap() {
+                "occupancy_map" => "lidar",
+                "plan_image" => "plan",
+                k => k,
+            })
+            .collect();
+        let evidence = match evidence.is_empty() {
+            true => "-".to_string(),
+            false => evidence.join("+"),
         };
         let taped = e["taped"]
             .as_f64()
@@ -346,7 +354,7 @@ fn print_edges(w: &mut impl Write, plan: &Value) -> io::Result<()> {
             .unwrap_or_default();
         writeln!(
             w,
-            "{:6} {:3} {:>7} {:7.3} {:6.3} {:>6}{flag}",
+            "{:6} {:3} {:>7} {:7.3} {:6.3} {:>6}  {evidence}",
             name,
             e["dir"].as_str().unwrap_or(""),
             taped,
@@ -391,7 +399,7 @@ fn print_lidar_residuals(w: &mut impl Write, m: &Measurements, sol: &Solution) -
 fn print_areas(w: &mut impl Write, plan: &Value) -> io::Result<()> {
     writeln!(w, "\nareas:")?;
     for (room, r) in plan["rooms"].as_object().unwrap() {
-        let p = r["plan2020"]
+        let p = r["image_area"]
             .as_f64()
             .map(|v| format!("{v}"))
             .unwrap_or_default();

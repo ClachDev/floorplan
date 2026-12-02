@@ -49,8 +49,9 @@ OPENINGS = [(o["face"], o["from"], o["offset"]["value"], o["offset"]["value"] + 
              (o.get("swing") or {}).get("value")) for o in M["openings"]]
 
 def source(e):
-    if e["taped"]: return "tape"
-    return "lidar" if e["sigma"] < 0.08 else "plan"
+    if "tape" in e["evidence"]: return "tape"
+    if "occupancy_map" in e["evidence"]: return "lidar"
+    return "plan" if "plan_image" in e["evidence"] else "derived"
 
 svg = [f'<svg viewBox="0 0 {W} {H}" role="img" aria-label="Scaled floor plan of the flat, solved from tape, lidar and the 2020 plan">',
        '<rect width="100%" height="100%" fill="var(--paper)"/>', '<g stroke="var(--grid)" stroke-width="1">']
@@ -91,7 +92,7 @@ for room, r in ROOMS.items():
     if room == "Second bedroom": c = c + np.array([-0.2, 0.2])
     if room.endswith("cupboard"):
         svg.append(f'<text x="{X(c[0]):.1f}" y="{Y(c[1]) + 4:.1f}" font-size="9" fill="var(--ink-2)">cpd</text>'); continue
-    plan = f' <tspan fill="var(--ink-3)">(plan {r["plan2020"]})</tspan>' if r["plan2020"] else ""
+    plan = f' <tspan fill="var(--ink-3)">(plan {r["image_area"]})</tspan>' if r["image_area"] else ""
     svg.append(f'<text x="{X(c[0]):.1f}" y="{Y(c[1]):.1f}">{room}</text><text x="{X(c[0]):.1f}" y="{Y(c[1]) + 15:.1f}" font-size="11" fill="var(--ink-2)">{r["area"]:.1f} m&#178;{plan}</text>')
 svg.append('</g>')
 
@@ -110,7 +111,7 @@ for name in DIM:
     ang = np.degrees(np.arctan2(u[1], u[0]))
     if ang > 90: ang -= 180
     if ang <= -90: ang += 180
-    src = source(e); col = {"tape": "var(--measured)", "lidar": "var(--lidar)", "plan": "var(--ink-3)"}[src]
+    src = source(e); col = {"tape": "var(--measured)", "lidar": "var(--lidar)", "plan": "var(--ink-3)", "derived": "var(--ink-2)"}[src]
     txt = f"{e['length']:.2f}" + ("" if src == "tape" else f" &#177;{100 * e['sigma']:.0f}")
     svg.append(f'<text transform="translate({X(c[0]):.1f},{Y(c[1]):.1f}) rotate({ang:.1f})" fill="{col}" dy="4">{txt}</text>')
 # the two taped offsets
@@ -151,7 +152,7 @@ for name, e in E.items():
     val = f'{e["length"]:.2f}' if src == "tape" else f'{e["length"]:.2f} &#177; {100 * e["sigma"]:.0f} cm'
     rows.append(f'<tr class="{src}"><td>{room}</td><td>{side}</td><td>{DIRN[e["dir"]]}</td><td class="n">{e["taped"] if e["taped"] else ""}</td><td class="n">{val}</td><td>{ {"tape": "tape", "lidar": "lidar", "plan": "2020 plan"}[src]}</td></tr>')
 edge_table = "".join(rows)
-area_rows = "".join(f'<tr><td>{room}</td><td class="n">{r["area"]:.2f}</td><td class="n">{r["plan2020"] if r["plan2020"] else ""}</td><td class="n">{(100 * (r["area"] / r["plan2020"] - 1)):+.0f}%</td></tr>' if r["plan2020"] else f'<tr><td>{room}</td><td class="n">{r["area"]:.2f}</td><td></td><td></td></tr>' for room, r in ROOMS.items())
+area_rows = "".join(f'<tr><td>{room}</td><td class="n">{r["area"]:.2f}</td><td class="n">{r["image_area"] if r["image_area"] else ""}</td><td class="n">{(100 * (r["area"] / r["image_area"] - 1)):+.0f}%</td></tr>' if r["image_area"] else f'<tr><td>{room}</td><td class="n">{r["area"]:.2f}</td><td></td><td></td></tr>' for room, r in ROOMS.items())
 heated = sum(r["area"] for r in ROOMS.values())
 # gross internal area: rooms plus the internal walls between them (overlap of the paired faces times thickness).
 # A wall pair carries over to every face collinear with either of its faces.
@@ -182,7 +183,7 @@ ext = [(" ".join(describe(n)), e["length"], sum(opening_area(o) for o in M["open
        for n, e in E.items() if e["kind"] == "exterior"]
 ext_rows = "".join(f'<tr><td>{n}</td><td class="n">{l:.2f}</td><td class="n">{l * CEIL:.2f}</td><td class="n">{o:.2f}</td><td class="n">{l * CEIL - o:.2f}</td></tr>' for n, l, o in ext)
 tl = sum(l for _, l, _ in ext); to = sum(o for _, _, o in ext)
-todo = [name for name, e in E.items() if source(e) == "plan" and name[0] not in "YC"]
+todo = [name for name, e in E.items() if source(e) in ("plan", "derived") and e["sigma"] > M["settings"]["complete_sigma"] and name[0] not in "YC"]
 big = {k: v for k, v in D["tape_residuals"].items() if abs(v) > 0.015}
 RES_NAME = {"B_e": "bedroom depth", "K_e": "kitchen depth", "L_e": "living room depth", "H_n->H_s2": "hall width", "H_e->H_w2": "hall length", "L_n->O_n": "balcony return"}
 conflicts = ("With one thickness along the hallway wall and a straight rear wall, the taped depths cannot all hold: the solver moves " +
@@ -214,7 +215,7 @@ ul{{margin:0;padding-left:20px;color:var(--ink-2);max-width:68ch}}
 <main>
 <div><div class="eyebrow">First floor &#183; solved 16 Sep 2026</div><h1>Floor Plan</h1></div>
 <figure>{"".join(svg)}</figure>
-<div class="key"><span style="--c:var(--wall)">wall, drawn at its thickness</span><span style="--c:var(--glass)">window</span><span style="--c:var(--ink-3)">door with its swing, positions from the lidar gaps</span><span style="--c:var(--panel)">cladding panel</span><span style="--c:var(--balcony)">balcony</span><span style="--c:var(--measured)">red: taped</span><span style="--c:var(--lidar)">blue: from lidar</span><span style="--c:var(--ink-3)">grey: from the 2020 plan only</span></div>
+<div class="key"><span style="--c:var(--wall)">wall, drawn at its thickness</span><span style="--c:var(--glass)">window</span><span style="--c:var(--ink-3)">door with its swing, positions from the lidar gaps</span><span style="--c:var(--panel)">cladding panel</span><span style="--c:var(--balcony)">balcony</span><span style="--c:var(--measured)">red: taped</span><span style="--c:var(--lidar)">blue: from lidar</span><span style="--c:var(--ink-3)">grey: no tape or lidar on this face</span></div>
 <p>The plan is solved, not drawn. Every corner is an unknown; every wall is an edge that must be level, square, on the shared slant, or square to it; the two faces of a wall must sit a thickness apart ({100 * TH["t_int"]:.0f} cm inside, {100 * TH["t_ext"]:.0f} cm outside); the taped lengths hold to {100 * M["settings"]["sigma"]["tape"]:.0f} cm; the robot's lidar walls hold to {100 * MAP_REF["sigma"]:.0f} cm; and where nothing was measured the 2020 plan supplies a length at {100 * PLAN_REF["sigma"]:.0f} cm. The solver finds the corners that break these rules least. Each unmeasured length is shown with the uncertainty left after all of that.</p>
 <h2>Over the lidar map</h2>
 <figure>{"".join(ov)}</figure>
