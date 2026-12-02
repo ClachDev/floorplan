@@ -78,11 +78,18 @@ pub(crate) enum Kind {
 /// Where a residual comes from, for reports.
 #[derive(Clone, Debug)]
 pub enum ResidualOrigin {
-    Origin,
+    /// A floor's origin corner.
+    Origin(String),
     Constraint(usize),
     Dimension(usize),
-    PlanLength { reference: String, face: String },
-    Segment { reference: String, index: usize },
+    PlanLength {
+        reference: String,
+        face: String,
+    },
+    Segment {
+        reference: String,
+        index: usize,
+    },
     Prior(String),
     Sketch(String),
 }
@@ -336,13 +343,15 @@ impl Problem {
     }
 
     fn add_origin(&mut self, m: &Measurements) {
-        let o = self.corners[&m.settings.origin.corner];
-        for axis in 0..2 {
-            let kind = Kind::Fix {
-                col: 2 * o + axis,
-                value: 0.0,
-            };
-            self.push(kind, m.settings.origin.sigma, ResidualOrigin::Origin);
+        for (id, floor) in &m.floors {
+            let o = self.corners[&floor.origin.corner];
+            for axis in 0..2 {
+                let kind = Kind::Fix {
+                    col: 2 * o + axis,
+                    value: 0.0,
+                };
+                self.push(kind, floor.origin.sigma, ResidualOrigin::Origin(id.clone()));
+            }
         }
     }
 

@@ -22,18 +22,22 @@ fn two_rooms() -> Value {
     let taped = |v: f64| json!({"value": v, "source": "tape"});
     json!({
         "units": "m",
-        "settings": {"complete_sigma": 0.05, "origin": {"corner": "A_nw"}},
+        "settings": {"complete_sigma": 0.05},
         "parameters": {
             "t_ext": {"prior": 0.3, "sigma": 0.005, "source": "tape"},
-            "t_int": {"prior": 0.1, "sigma": 0.005, "source": "tape"}
+            "t_int": {"prior": 0.1, "sigma": 0.005, "source": "tape"},
+            "ceiling": {"prior": 2.4, "sigma": 0.005, "source": "tape"}
+        },
+        "floors": {
+            "main": {"name": "Main floor", "elevation": 0.0, "height": "ceiling", "origin": {"corner": "A_nw"}}
         },
         "sketch": {
             "A_nw": [0.0, 0.0], "A_ne": [3.9, 0.1], "A_se": [4.1, 2.9], "A_sw": [0.1, 3.1],
             "B_nw": [4.2, 0.0], "B_ne": [7.0, 0.1], "B_se": [7.2, 2.4], "B_sw": [4.0, 2.6]
         },
         "rooms": {
-            "a": {"name": "Room A", "area_id": null, "corners": ["A_nw", "A_ne", "A_se", "A_sw"]},
-            "b": {"name": "Room B", "area_id": null, "corners": ["B_nw", "B_ne", "B_se", "B_sw"]}
+            "a": {"name": "Room A", "floor": "main", "area_id": null, "corners": ["A_nw", "A_ne", "A_se", "A_sw"]},
+            "b": {"name": "Room B", "floor": "main", "area_id": null, "corners": ["B_nw", "B_ne", "B_se", "B_sw"]}
         },
         "faces": {
             "A_n": face("A_nw", "A_ne", "a", "t_ext", "exterior"),

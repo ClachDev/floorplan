@@ -15,6 +15,8 @@ pub struct Measurements {
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     pub provenance: IndexMap<String, Value>,
     pub parameters: IndexMap<String, Parameter>,
+    /// Storeys of the building. The solve handles one floor.
+    pub floors: IndexMap<String, Floor>,
     pub sketch: IndexMap<String, [f64; 2]>,
     pub rooms: IndexMap<String, Room>,
     pub faces: IndexMap<String, Face>,
@@ -35,9 +37,20 @@ pub struct Measurements {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Settings {
     pub complete_sigma: f64,
-    pub origin: Origin,
     #[serde(default)]
     pub sigma: DefaultSigmas,
+}
+
+/// A storey: its floor level above the building datum and its floor-to-ceiling height.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Floor {
+    pub name: String,
+    /// Metres above the building datum.
+    pub elevation: f64,
+    /// Parameter holding the floor-to-ceiling height.
+    pub height: String,
+    /// The corner placed at this floor's plan origin.
+    pub origin: Origin,
 }
 
 /// The corner placed at the plan origin, held there at `sigma`.
@@ -116,6 +129,7 @@ impl Parameter {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Room {
     pub name: String,
+    pub floor: String,
     pub area_id: Option<String>,
     /// Clockwise on the plan, so that every face knows which side is inside.
     pub corners: Vec<String>,
@@ -433,8 +447,8 @@ impl Measurements {
 
     /// Checks that every id the file uses is defined.
     pub fn validate(&self) -> Result<(), crate::Error> {
-        self.need_room_corner(&self.settings.origin.corner, "settings.origin")?;
         self.validate_rooms()?;
+        self.validate_floors()?;
         self.validate_faces()?;
         self.validate_constraints()?;
         self.validate_dimensions()?;
@@ -478,6 +492,9 @@ impl Measurements {
 
     fn validate_rooms(&self) -> Result<(), crate::Error> {
         for (id, room) in &self.rooms {
+            if !self.floors.contains_key(&room.floor) {
+                return invalid(format!("room {id}: unknown floor {}", room.floor));
+            }
             if room.corners.len() < 3 {
                 return invalid(format!("room {id}: fewer than 3 corners"));
             }
@@ -488,6 +505,34 @@ impl Measurements {
             if crate::plan::signed_area(&poly) <= 0.0 {
                 return invalid(format!(
                     "room {id}: corners must run clockwise on the plan (x east, y south); in the sketch they run anticlockwise"
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_floors(&self) -> Result<(), crate::Error> {
+        if self.floors.len() != 1 {
+            return invalid(format!(
+                "{} floors: the solve handles exactly one floor",
+                self.floors.len()
+            ));
+        }
+        for (id, f) in &self.floors {
+            let ctx = format!("floor {id}");
+            self.need_param(&f.height, &ctx)?;
+            if self.parameters[&f.height].unit() != Unit::M {
+                return invalid(format!("{ctx}: height parameter {} needs unit m", f.height));
+            }
+            self.need_room_corner(&f.origin.corner, &format!("{ctx} origin"))?;
+            let on_floor = self
+                .rooms
+                .values()
+                .any(|r| r.floor == *id && r.corners.contains(&f.origin.corner));
+            if !on_floor {
+                return invalid(format!(
+                    "{ctx}: origin corner {} is in no room on this floor",
+                    f.origin.corner
                 ));
             }
         }

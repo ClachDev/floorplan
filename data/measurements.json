@@ -2,7 +2,6 @@
   "units": "m",
   "settings": {
     "complete_sigma": 0.05,
-    "origin": {"corner": "L_ne", "sigma": 0.001},
     "sigma": {"direction": 0.002, "offset": 0.005, "tape": 0.01}
   },
   "provenance": {
@@ -27,6 +26,9 @@
     },
     "ceiling": {"prior": 2.426, "sigma": 0.01, "source": "tape", "note": "survey global.ceiling"},
     "door_height": {"source": "unknown", "note": "not yet taped"}
+  },
+  "floors": {
+    "main": {"name": "Main floor", "elevation": 0, "height": "ceiling", "origin": {"corner": "L_ne", "sigma": 0.001}}
   },
   "sketch": {
     "L_nw": [-4.137, 0.0],
@@ -75,15 +77,15 @@
     "W_w": [-9.496, 7.185]
   },
   "rooms": {
-    "living": {"name": "Living room", "area_id": "living_room", "corners": ["L_nw", "L_ne", "L_se", "L_sw", "L_wb"]},
-    "office": {"name": "Office", "area_id": "office", "corners": ["O_nw", "O_ne", "O_se", "O_sw"]},
-    "second": {"name": "Second bedroom", "area_id": "guest_room", "corners": ["S_ne", "S_se", "S_s", "S_w", "S_nw"]},
-    "hall": {"name": "Hall", "area_id": "hall", "corners": ["H_ne", "H_se", "H_cn", "H_cw", "H_sw", "H_w2", "H_w1", "H_nk"]},
-    "end_cupboard": {"name": "End cupboard", "area_id": null, "corners": ["Y_ne", "Y_se", "Y_sw", "Y_nw"]},
-    "hall_cupboard": {"name": "Hall cupboard", "area_id": null, "corners": ["C_nw", "C_ne", "C_se", "C_sw"]},
-    "bedroom": {"name": "Bedroom", "area_id": "bedroom", "corners": ["B_nw", "B_ne", "B_se", "B_sw"]},
-    "kitchen": {"name": "Kitchen", "area_id": "kitchen", "corners": ["K_nw", "K_ne", "K_se", "K_sw"]},
-    "bathroom": {"name": "Bathroom", "area_id": "bathroom", "corners": ["W_nw", "W_ne", "W_se", "W_sw", "W_k", "W_w"]}
+    "living": {"name": "Living room", "floor": "main", "area_id": "living_room", "corners": ["L_nw", "L_ne", "L_se", "L_sw", "L_wb"]},
+    "office": {"name": "Office", "floor": "main", "area_id": "office", "corners": ["O_nw", "O_ne", "O_se", "O_sw"]},
+    "second": {"name": "Second bedroom", "floor": "main", "area_id": "guest_room", "corners": ["S_ne", "S_se", "S_s", "S_w", "S_nw"]},
+    "hall": {"name": "Hall", "floor": "main", "area_id": "hall", "corners": ["H_ne", "H_se", "H_cn", "H_cw", "H_sw", "H_w2", "H_w1", "H_nk"]},
+    "end_cupboard": {"name": "End cupboard", "floor": "main", "area_id": null, "corners": ["Y_ne", "Y_se", "Y_sw", "Y_nw"]},
+    "hall_cupboard": {"name": "Hall cupboard", "floor": "main", "area_id": null, "corners": ["C_nw", "C_ne", "C_se", "C_sw"]},
+    "bedroom": {"name": "Bedroom", "floor": "main", "area_id": "bedroom", "corners": ["B_nw", "B_ne", "B_se", "B_sw"]},
+    "kitchen": {"name": "Kitchen", "floor": "main", "area_id": "kitchen", "corners": ["K_nw", "K_ne", "K_se", "K_sw"]},
+    "bathroom": {"name": "Bathroom", "floor": "main", "area_id": "bathroom", "corners": ["W_nw", "W_ne", "W_se", "W_sw", "W_k", "W_w"]}
   },
   "faces": {
     "L_n": {"from": "L_nw", "to": "L_ne", "room": "living", "thickness": "t_ext", "kind": "exterior"},

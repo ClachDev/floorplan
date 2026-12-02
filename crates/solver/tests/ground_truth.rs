@@ -287,7 +287,8 @@ fn measurements(s: &Survey, mut rng: Option<&mut Rng>) -> Measurements {
         "t_ext": prior(T_EXT, 0.01, "tape", &mut noise),
         "t_int": prior(T_INT, 0.005, "tape", &mut noise),
         "t_hall": prior(T_HALL, 0.05, "assumed", &mut noise),
-        "alpha": {"unit": "deg", "initial": 75.0, "source": "site"}
+        "alpha": {"unit": "deg", "initial": 75.0, "source": "site"},
+        "ceiling": {"prior": 2.4, "sigma": 0.01, "source": "tape"}
     });
 
     let sketch: serde_json::Map<String, Value> = ROOMS
@@ -300,7 +301,7 @@ fn measurements(s: &Survey, mut rng: Option<&mut Rng>) -> Measurements {
         .map(|(id, cs)| {
             (
                 id.to_string(),
-                json!({"name": id.to_uppercase(), "area_id": null, "corners": cs}),
+                json!({"name": id.to_uppercase(), "floor": "main", "area_id": null, "corners": cs}),
             )
         })
         .collect();
@@ -313,13 +314,16 @@ fn measurements(s: &Survey, mut rng: Option<&mut Rng>) -> Measurements {
             )
         })
         .collect();
-    let mut settings = json!({"complete_sigma": 0.05, "origin": {"corner": ORIGIN}});
+    let mut settings = json!({"complete_sigma": 0.05});
+    let mut floors = json!({
+        "main": {"name": "Main floor", "elevation": 0.0, "height": "ceiling", "origin": {"corner": ORIGIN}}
+    });
     if let Some(cs) = s.constraint_sigma {
-        settings["origin"]["sigma"] = json!(cs);
+        floors["main"]["origin"]["sigma"] = json!(cs);
         settings["sigma"] = json!({"direction": cs, "offset": cs, "tape": TAPE});
     }
     let v = json!({
-        "units": "m", "settings": settings, "parameters": parameters, "sketch": sketch,
+        "units": "m", "settings": settings, "parameters": parameters, "floors": floors, "sketch": sketch,
         "rooms": rooms, "faces": faces, "constraints": constraints, "dimensions": dimensions,
         "references": references
     });

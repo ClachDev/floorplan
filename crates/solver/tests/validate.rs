@@ -32,9 +32,25 @@ fn an_origin_in_no_room_is_rejected() {
     rejects(
         |v| {
             v["sketch"]["loose"] = serde_json::json!([0.0, 0.0]);
-            v["settings"]["origin"]["corner"] = "loose".into();
+            v["floors"]["main"]["origin"]["corner"] = "loose".into();
         },
         "corner loose is in no room",
+    );
+}
+
+#[test]
+fn a_room_on_an_unknown_floor_is_rejected() {
+    rejects(
+        |v| v["rooms"]["office"]["floor"] = "upstairs".into(),
+        "room office: unknown floor upstairs",
+    );
+}
+
+#[test]
+fn a_second_floor_is_rejected_until_the_solve_handles_it() {
+    rejects(
+        |v| v["floors"]["upper"] = v["floors"]["main"].clone(),
+        "2 floors: the solve handles exactly one floor",
     );
 }
 

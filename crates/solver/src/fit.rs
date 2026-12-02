@@ -40,7 +40,7 @@ pub struct Fit {
 
 pub(crate) fn origin_label(m: &Measurements, o: &ResidualOrigin) -> String {
     match o {
-        ResidualOrigin::Origin => format!("origin {}", m.settings.origin.corner),
+        ResidualOrigin::Origin(f) => format!("floor {f}: origin {}", m.floors[f].origin.corner),
         ResidualOrigin::Constraint(i) => {
             let c = &m.constraints[*i];
             format!(
