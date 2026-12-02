@@ -1,0 +1,25 @@
+[workspace]
+resolver = "2"
+members = ["crates/solver", "crates/cli", "crates/solver-wasm"]
+
+[workspace.package]
+edition = "2021"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+floorplan-solver = { path = "crates/solver" }
+indexmap = { version = "2", features = ["serde"] }
+nalgebra = "0.35"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
+
+[profile.release]
+codegen-units = 1
+lto = true
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.dev.package.floorplan-solver]
+opt-level = 2

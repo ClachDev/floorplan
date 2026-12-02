@@ -1,5 +1,6 @@
 """Fit straight wall segments to the lidar map by RANSAC and print them in map metres.
-The segments in solver.LIDAR were read off this output and matched to model edges by hand."""
+The segments in data/measurements.json (references.mote_2026_08_02.segments) were read off
+this output and matched to faces by hand."""
 import os, subprocess
 import numpy as np
 
