@@ -195,31 +195,50 @@ fn taped_length(m: &Measurements, face: &str) -> Option<f64> {
 
 /// Builds `plan.json`.
 pub fn plan_json(m: &Measurements, sol: &Solution) -> Value {
-    let mut out = Map::new();
     let alpha = sol.param("alpha").map(|(v, _)| v.to_degrees());
-    out.insert("alpha_deg".into(), json!(alpha));
     let map = m
         .references
         .iter()
         .find(|(_, r)| matches!(r, Reference::OccupancyMap(_)))
         .and_then(|(id, _)| sol.map_transform(id));
     let [phi, tx, ty, sc] = map.unwrap_or([0.0, 0.0, 0.0, 1.0]);
-    out.insert("lidar_phi_deg".into(), json!(phi.to_degrees()));
-    out.insert("lidar_t".into(), json!([tx, ty]));
-    out.insert("lidar_scale".into(), json!(sc));
+    let vertices: Map<String, Value> = sol
+        .corner_ids()
+        .map(|c| (c.clone(), json!(sol.corner(c).unwrap())))
+        .collect();
+    let walls_outer: Map<String, Value> = m
+        .rooms
+        .values()
+        .map(|r| (r.name.clone(), json!(offset_polygon(m, sol, r))))
+        .collect();
+    let balcony = m
+        .outdoor
+        .iter()
+        .find(|o| o.kind == "balcony")
+        .and_then(|o| outdoor_polygon(m, sol, o))
+        .unwrap_or_default();
+    json!({
+        "alpha_deg": alpha,
+        "lidar_phi_deg": phi.to_degrees(),
+        "lidar_t": [tx, ty],
+        "lidar_scale": sc,
+        "vertices": vertices,
+        "edges": edges_json(m, sol),
+        "rooms": rooms_json(m, sol),
+        "walls_outer": walls_outer,
+        "balcony": balcony,
+        "tape_residuals": tape_residuals_json(m, sol),
+        "parameters": parameters_json(m, sol),
+        "fit": crate::fit::fit(m, sol),
+    })
+}
 
-    let mut vertices = Map::new();
-    for c in sol.corner_ids() {
-        vertices.insert(c.clone(), json!(sol.corner(c).unwrap()));
-    }
-    out.insert("vertices".into(), Value::Object(vertices));
-
-    let mut edges = Map::new();
-    for (id, f) in &m.faces {
-        let (len, g) = sol.face_length(id).unwrap();
-        edges.insert(
-            id.clone(),
-            json!({
+fn edges_json(m: &Measurements, sol: &Solution) -> Map<String, Value> {
+    m.faces
+        .iter()
+        .map(|(id, f)| {
+            let (len, g) = sol.face_length(id).unwrap();
+            let edge = json!({
                 "from": f.from,
                 "to": f.to,
                 "dir": direction(m, id),
@@ -229,71 +248,68 @@ pub fn plan_json(m: &Measurements, sol: &Solution) -> Value {
                 "photo": sol.image_length(id),
                 "thickness": thickness(m, sol, f),
                 "kind": f.kind,
-            }),
-        );
-    }
-    out.insert("edges".into(), Value::Object(edges));
+            });
+            (id.clone(), edge)
+        })
+        .collect()
+}
 
+/// Each room's polygon and area, with the area the first plan image gives it.
+fn rooms_json(m: &Measurements, sol: &Solution) -> Map<String, Value> {
     let areas = m.references.values().find_map(|r| match r {
         Reference::PlanImage(p) => Some(&p.areas),
         _ => None,
     });
-    let mut rooms = Map::new();
-    let mut walls_outer = Map::new();
-    for (id, r) in &m.rooms {
-        let poly: Vec<P> = r.corners.iter().map(|c| sol.corner(c).unwrap()).collect();
-        rooms.insert(
-            r.name.clone(),
-            json!({
+    m.rooms
+        .iter()
+        .map(|(id, r)| {
+            let poly: Vec<P> = r.corners.iter().map(|c| sol.corner(c).unwrap()).collect();
+            let room = json!({
                 "poly": poly,
                 "area": polygon_area(&poly),
                 "plan2020": areas.and_then(|a| a.get(id)),
-            }),
-        );
-        walls_outer.insert(r.name.clone(), json!(offset_polygon(m, sol, r)));
-    }
-    out.insert("rooms".into(), Value::Object(rooms));
-    out.insert("walls_outer".into(), Value::Object(walls_outer));
+            });
+            (r.name.clone(), room)
+        })
+        .collect()
+}
 
-    let balcony = m
-        .outdoor
+/// Solved less taped, per dimension: keyed by face for a length, `from->to` for a distance.
+fn tape_residuals_json(m: &Measurements, sol: &Solution) -> Map<String, Value> {
+    m.dimensions
         .iter()
-        .find(|o| o.kind == "balcony")
-        .and_then(|o| outdoor_polygon(m, sol, o))
-        .unwrap_or_default();
-    out.insert("balcony".into(), json!(balcony));
-
-    let mut tape = Map::new();
-    for d in &m.dimensions {
-        match &d.target {
+        .map(|d| match &d.target {
             DimTarget::Length { face } => {
                 let (len, _) = sol.face_length(face).unwrap();
-                tape.insert(face.clone(), json!(len - d.value));
+                (face.clone(), json!(len - d.value))
             }
             DimTarget::Distance { from, to } => {
-                tape.insert(
-                    format!("{from}->{to}"),
-                    json!(distance(m, sol, from, to) - d.value),
-                );
+                let r = distance(m, sol, from, to) - d.value;
+                (format!("{from}->{to}"), json!(r))
             }
-        }
-    }
-    out.insert("tape_residuals".into(), Value::Object(tape));
+        })
+        .collect()
+}
 
-    let mut params = Map::new();
-    for (name, p) in &m.parameters {
-        let entry = match sol.param(name) {
-            Some((v, Some(col))) => {
-                json!({"value": v / p.scale(), "sigma": sol.cov[(col, col)].max(0.0).sqrt() / p.scale(), "estimated": true})
-            }
-            Some((v, None)) => {
-                json!({"value": v / p.scale(), "sigma": if p.fixed { Some(0.0) } else { p.sigma }, "estimated": false})
-            }
-            None => json!({"value": null, "sigma": null, "estimated": false}),
-        };
-        params.insert(name.clone(), entry);
-    }
-    out.insert("parameters".into(), Value::Object(params));
-    out.insert("fit".into(), json!(crate::fit::fit(m, sol)));
-    Value::Object(out)
+fn parameters_json(m: &Measurements, sol: &Solution) -> Map<String, Value> {
+    m.parameters
+        .iter()
+        .map(|(name, p)| {
+            let k = p.scale();
+            let entry = match sol.param(name) {
+                Some((v, Some(col))) => json!({
+                    "value": v / k,
+                    "sigma": sol.cov[(col, col)].max(0.0).sqrt() / k,
+                    "estimated": true,
+                }),
+                Some((v, None)) => json!({
+                    "value": v / k,
+                    "sigma": if p.fixed { Some(0.0) } else { p.sigma },
+                    "estimated": false,
+                }),
+                None => json!({"value": null, "sigma": null, "estimated": false}),
+            };
+            (name.clone(), entry)
+        })
+        .collect()
 }

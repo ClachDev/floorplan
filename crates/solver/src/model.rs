@@ -431,48 +431,58 @@ impl Measurements {
 
     /// Checks that every id the file uses is defined.
     pub fn validate(&self) -> Result<(), crate::Error> {
-        let err = |s: String| Err(crate::Error::Model(s));
-        let corner = |c: &str, ctx: &str| -> Result<(), crate::Error> {
-            if self.sketch.contains_key(c) {
-                Ok(())
-            } else {
-                Err(crate::Error::Model(format!(
-                    "{ctx}: corner {c} has no sketch position"
-                )))
-            }
-        };
-        let face = |f: &str, ctx: &str| -> Result<(), crate::Error> {
-            if self.faces.contains_key(f) {
-                Ok(())
-            } else {
-                Err(crate::Error::Model(format!("{ctx}: unknown face {f}")))
-            }
-        };
-        let param = |p: &str, ctx: &str| -> Result<(), crate::Error> {
-            if self.parameters.contains_key(p) {
-                Ok(())
-            } else {
-                Err(crate::Error::Model(format!("{ctx}: unknown parameter {p}")))
-            }
-        };
-        corner(&self.settings.origin.corner, "settings.origin")?;
+        self.need_corner(&self.settings.origin.corner, "settings.origin")?;
+        self.validate_rooms()?;
+        self.validate_faces()?;
+        self.validate_constraints()?;
+        self.validate_dimensions()?;
+        self.validate_openings()?;
+        self.validate_references()
+    }
+
+    fn need_corner(&self, c: &str, ctx: &str) -> Result<(), crate::Error> {
+        match self.sketch.contains_key(c) {
+            true => Ok(()),
+            false => invalid(format!("{ctx}: corner {c} has no sketch position")),
+        }
+    }
+
+    fn need_face(&self, f: &str, ctx: &str) -> Result<(), crate::Error> {
+        match self.faces.contains_key(f) {
+            true => Ok(()),
+            false => invalid(format!("{ctx}: unknown face {f}")),
+        }
+    }
+
+    fn need_param(&self, p: &str, ctx: &str) -> Result<(), crate::Error> {
+        match self.parameters.contains_key(p) {
+            true => Ok(()),
+            false => invalid(format!("{ctx}: unknown parameter {p}")),
+        }
+    }
+
+    fn validate_rooms(&self) -> Result<(), crate::Error> {
         for (id, room) in &self.rooms {
             if room.corners.len() < 3 {
-                return err(format!("room {id}: fewer than 3 corners"));
+                return invalid(format!("room {id}: fewer than 3 corners"));
             }
             for c in &room.corners {
-                corner(c, &format!("room {id}"))?;
+                self.need_corner(c, &format!("room {id}"))?;
             }
             let poly: Vec<[f64; 2]> = room.corners.iter().map(|c| self.sketch[c]).collect();
             if crate::plan::signed_area(&poly) <= 0.0 {
-                return err(format!(
+                return invalid(format!(
                     "room {id}: corners must run clockwise on the plan (x east, y south); in the sketch they run anticlockwise"
                 ));
             }
         }
+        Ok(())
+    }
+
+    fn validate_faces(&self) -> Result<(), crate::Error> {
         for (id, f) in &self.faces {
             let Some(room) = self.rooms.get(&f.room) else {
-                return err(format!("face {id}: unknown room {}", f.room));
+                return invalid(format!("face {id}: unknown room {}", f.room));
             };
             let n = room.corners.len();
             let ia = room.corners.iter().position(|c| *c == f.from);
@@ -480,111 +490,131 @@ impl Measurements {
             match (ia, ib) {
                 (Some(a), Some(b)) if (a + 1) % n == b || (b + 1) % n == a => {}
                 _ => {
-                    return err(format!(
+                    return invalid(format!(
                         "face {id}: {} and {} are not neighbours in room {}",
                         f.from, f.to, f.room
                     ))
                 }
             }
             if let Some(t) = &f.thickness {
-                param(t, &format!("face {id}"))?;
+                self.need_param(t, &format!("face {id}"))?;
             }
         }
+        Ok(())
+    }
+
+    fn validate_constraints(&self) -> Result<(), crate::Error> {
         for (i, c) in self.constraints.iter().enumerate() {
             let ctx = format!("constraint {i} ({})", c.relation.kind());
             if c.basis == Basis::Assumed && c.sigma.is_none() {
-                return err(format!("{ctx}: an assumed constraint needs a sigma"));
+                return invalid(format!("{ctx}: an assumed constraint needs a sigma"));
             }
             match &c.relation {
-                Relation::Horizontal { face: f, points }
-                | Relation::Vertical { face: f, points } => match (f, points) {
-                    (Some(f), None) => face(f, &ctx)?,
-                    (None, Some([a, b])) => {
-                        corner(a, &ctx)?;
-                        corner(b, &ctx)?;
+                Relation::Horizontal { face, points } | Relation::Vertical { face, points } => {
+                    match (face, points) {
+                        (Some(f), None) => self.need_face(f, &ctx)?,
+                        (None, Some([a, b])) => {
+                            self.need_corner(a, &ctx)?;
+                            self.need_corner(b, &ctx)?;
+                        }
+                        _ => return invalid(format!("{ctx}: give either face or points")),
                     }
-                    _ => return err(format!("{ctx}: give either face or points")),
-                },
-                Relation::Angle { face: f, param: p } => {
-                    face(f, &ctx)?;
-                    let (name, _) = parse_angle_param(p)
-                        .ok_or_else(|| crate::Error::Model(format!("{ctx}: bad param {p}")))?;
-                    param(name, &ctx)?;
+                }
+                Relation::Angle { face, param } => {
+                    self.need_face(face, &ctx)?;
+                    let Some((name, _)) = parse_angle_param(param) else {
+                        return invalid(format!("{ctx}: bad param {param}"));
+                    };
+                    self.need_param(name, &ctx)?;
                 }
                 Relation::ParallelOffset { faces, thickness } => {
-                    face(&faces[0], &ctx)?;
-                    face(&faces[1], &ctx)?;
-                    param(thickness, &ctx)?;
+                    self.need_face(&faces[0], &ctx)?;
+                    self.need_face(&faces[1], &ctx)?;
+                    self.need_param(thickness, &ctx)?;
                 }
                 Relation::Collinear { faces } => {
-                    face(&faces[0], &ctx)?;
-                    face(&faces[1], &ctx)?;
+                    self.need_face(&faces[0], &ctx)?;
+                    self.need_face(&faces[1], &ctx)?;
                 }
                 Relation::PointOnFace {
                     point,
-                    face: f,
+                    face,
                     offset,
                 } => {
-                    corner(point, &ctx)?;
-                    face(f, &ctx)?;
+                    self.need_corner(point, &ctx)?;
+                    self.need_face(face, &ctx)?;
                     if let Some(o) = offset {
-                        param(o, &ctx)?;
-                    }
-                }
-            }
-        }
-        for (i, d) in self.dimensions.iter().enumerate() {
-            let ctx = format!("dimension {i}");
-            match &d.target {
-                DimTarget::Length { face: f } => face(f, &ctx)?,
-                DimTarget::Distance { from, to } => {
-                    face(from, &ctx)?;
-                    if !self.faces.contains_key(to) {
-                        corner(to, &ctx)?;
-                    }
-                }
-            }
-        }
-        for o in &self.openings {
-            let ctx = format!("opening {}", o.id);
-            face(&o.face, &ctx)?;
-            let f = &self.faces[&o.face];
-            if o.from != f.from && o.from != f.to {
-                return err(format!(
-                    "{ctx}: {} is not a corner of face {}",
-                    o.from, o.face
-                ));
-            }
-            for (_, fld) in o.fields() {
-                if let Some(p) = &fld.param {
-                    param(p, &ctx)?;
-                }
-            }
-        }
-        for (id, r) in &self.references {
-            let ctx = format!("reference {id}");
-            match r {
-                Reference::PlanImage(p) => {
-                    for a in &p.scale {
-                        for c in [&a.from, &a.to] {
-                            if !p.corners.contains_key(c) {
-                                return err(format!("{ctx}: scale corner {c} has no pick"));
-                            }
-                        }
-                    }
-                    if !p.corners.contains_key(&p.origin.corner) {
-                        return err(format!("{ctx}: origin corner has no pick"));
-                    }
-                }
-                Reference::OccupancyMap(m) => {
-                    for s in &m.segments {
-                        face(&s.face, &ctx)?;
+                        self.need_param(o, &ctx)?;
                     }
                 }
             }
         }
         Ok(())
     }
+
+    fn validate_dimensions(&self) -> Result<(), crate::Error> {
+        for (i, d) in self.dimensions.iter().enumerate() {
+            let ctx = format!("dimension {i}");
+            match &d.target {
+                DimTarget::Length { face } => self.need_face(face, &ctx)?,
+                DimTarget::Distance { from, to } => {
+                    self.need_face(from, &ctx)?;
+                    if !self.faces.contains_key(to) {
+                        self.need_corner(to, &ctx)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_openings(&self) -> Result<(), crate::Error> {
+        for o in &self.openings {
+            let ctx = format!("opening {}", o.id);
+            self.need_face(&o.face, &ctx)?;
+            let f = &self.faces[&o.face];
+            if o.from != f.from && o.from != f.to {
+                return invalid(format!(
+                    "{ctx}: {} is not a corner of face {}",
+                    o.from, o.face
+                ));
+            }
+            for (_, fld) in o.fields() {
+                if let Some(p) = &fld.param {
+                    self.need_param(p, &ctx)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_references(&self) -> Result<(), crate::Error> {
+        for (id, r) in &self.references {
+            let ctx = format!("reference {id}");
+            match r {
+                Reference::PlanImage(p) => {
+                    for c in p.scale.iter().flat_map(|a| [&a.from, &a.to]) {
+                        if !p.corners.contains_key(c) {
+                            return invalid(format!("{ctx}: scale corner {c} has no pick"));
+                        }
+                    }
+                    if !p.corners.contains_key(&p.origin.corner) {
+                        return invalid(format!("{ctx}: origin corner has no pick"));
+                    }
+                }
+                Reference::OccupancyMap(m) => {
+                    for s in &m.segments {
+                        self.need_face(&s.face, &ctx)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn invalid(s: String) -> Result<(), crate::Error> {
+    Err(crate::Error::Model(s))
 }
 
 /// Splits an angle reference such as `alpha+90` into the parameter name and an offset in degrees.
