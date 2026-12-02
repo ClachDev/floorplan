@@ -1,0 +1,88 @@
+//! Validation rejects models the solver cannot build, on the parity model with one field changed.
+
+use floorplan_solver::Measurements;
+use serde_json::Value;
+
+const MEASUREMENTS: &str = include_str!("fixtures/parity/measurements.json");
+
+fn rejects(edit: impl FnOnce(&mut Value), message: &str) {
+    let mut v: Value = serde_json::from_str(MEASUREMENTS).unwrap();
+    edit(&mut v);
+    let e = Measurements::from_json(&v.to_string())
+        .err()
+        .unwrap_or_else(|| panic!("accepted a model that should fail with: {message}"))
+        .to_string();
+    assert!(e.contains(message), "{e}");
+}
+
+fn plan_image(v: &mut Value) -> &mut Value {
+    let refs = v["references"].as_object_mut().unwrap();
+    refs.values_mut()
+        .find(|r| r["kind"] == "plan_image")
+        .unwrap()
+}
+
+#[test]
+fn the_parity_model_is_valid() {
+    Measurements::from_json(MEASUREMENTS).unwrap();
+}
+
+#[test]
+fn an_origin_in_no_room_is_rejected() {
+    rejects(
+        |v| {
+            v["sketch"]["loose"] = serde_json::json!([0.0, 0.0]);
+            v["settings"]["origin"]["corner"] = "loose".into();
+        },
+        "corner loose is in no room",
+    );
+}
+
+#[test]
+fn a_distance_to_a_corner_in_no_room_is_rejected() {
+    rejects(
+        |v| {
+            v["sketch"]["loose"] = serde_json::json!([0.0, 0.0]);
+            let d = v["dimensions"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|d| d["kind"] == "distance")
+                .unwrap();
+            d["to"] = "loose".into();
+        },
+        "corner loose is in no room",
+    );
+}
+
+#[test]
+fn a_plan_image_needs_one_scale_anchor_per_axis() {
+    rejects(
+        |v| {
+            let scale = plan_image(v)["scale"].as_array_mut().unwrap();
+            scale.retain(|a| a["axis"] != "y");
+        },
+        "needs one Y scale anchor, has 0",
+    );
+}
+
+#[test]
+fn a_zero_scale_anchor_is_rejected() {
+    rejects(
+        |v| plan_image(v)["scale"][0]["m"] = 0.0.into(),
+        "scale anchor of 0 m",
+    );
+}
+
+#[test]
+fn an_angle_parameter_needs_degrees() {
+    rejects(
+        |v| {
+            v["parameters"]["alpha"]
+                .as_object_mut()
+                .unwrap()
+                .remove("unit");
+        },
+        "angle parameter alpha needs unit deg",
+    );
+}

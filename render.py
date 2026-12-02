@@ -218,7 +218,7 @@ ul{{margin:0;padding-left:20px;color:var(--ink-2);max-width:68ch}}
 <figure>{"".join(ov)}</figure>
 <p>The map was scaled by {D["lidar_scale"]:.3f} to match the tape: the robot's odometry runs {100 * (1 - D["lidar_scale"]):.1f}% short. Walls behind furniture (the living room front and back, the office front, the kitchen, the bed) are not used, since the robot saw the furniture, not the wall. </p>
 <h2>Floor area</h2>
-<p>Rooms, hall and cupboards add up to {heated:.1f} m&#178;. With the internal walls between them, about {walls_area + 0.3:.1f} m&#178;, the gross internal area is {gia:.1f} m&#178;. The 2020 home report states {PLAN_REF["stated_area"]["internal"]} m&#178; internal and {PLAN_REF["stated_area"]["external"]} m&#178; external, yet its own room areas sum to {sum(PLAN_REF["areas"].values()):.1f} m&#178;, the same as here. The 86 is reached only by adding the {balcony_area:.1f} m&#178; balcony, which a gross internal area should exclude.</p>
+<p>Rooms, hall and cupboards add up to {heated:.1f} m&#178;. With the internal walls between them, about {walls_area + 0.3:.1f} m&#178;, the gross internal area is {gia:.1f} m&#178;. The 2020 home report states {PLAN_REF["stated_area"]["internal"]} m&#178; internal and {PLAN_REF["stated_area"]["external"]} m&#178; external, yet its own room areas sum to {sum(PLAN_REF["areas"].values()):.1f} m&#178;, the same as here. The {PLAN_REF["stated_area"]["internal"]} is reached only by adding the {balcony_area:.1f} m&#178; balcony, which a gross internal area should exclude.</p>
 <h2>Rooms</h2>
 <div class="wrap"><table><thead><tr><th>Room</th><th>m&#178;</th><th>2020 plan</th><th></th></tr></thead><tbody>{area_rows}</tbody></table></div>
 <h2>Walls</h2>

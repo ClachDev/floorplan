@@ -431,7 +431,7 @@ impl Measurements {
 
     /// Checks that every id the file uses is defined.
     pub fn validate(&self) -> Result<(), crate::Error> {
-        self.need_corner(&self.settings.origin.corner, "settings.origin")?;
+        self.need_room_corner(&self.settings.origin.corner, "settings.origin")?;
         self.validate_rooms()?;
         self.validate_faces()?;
         self.validate_constraints()?;
@@ -444,6 +444,19 @@ impl Measurements {
         match self.sketch.contains_key(c) {
             true => Ok(()),
             false => invalid(format!("{ctx}: corner {c} has no sketch position")),
+        }
+    }
+
+    /// A corner the solve estimates: sketched and in a room.
+    fn need_room_corner(&self, c: &str, ctx: &str) -> Result<(), crate::Error> {
+        self.need_corner(c, ctx)?;
+        match self
+            .rooms
+            .values()
+            .any(|r| r.corners.iter().any(|rc| rc == c))
+        {
+            true => Ok(()),
+            false => invalid(format!("{ctx}: corner {c} is in no room")),
         }
     }
 
@@ -514,8 +527,8 @@ impl Measurements {
                     match (face, points) {
                         (Some(f), None) => self.need_face(f, &ctx)?,
                         (None, Some([a, b])) => {
-                            self.need_corner(a, &ctx)?;
-                            self.need_corner(b, &ctx)?;
+                            self.need_room_corner(a, &ctx)?;
+                            self.need_room_corner(b, &ctx)?;
                         }
                         _ => return invalid(format!("{ctx}: give either face or points")),
                     }
@@ -526,6 +539,9 @@ impl Measurements {
                         return invalid(format!("{ctx}: bad param {param}"));
                     };
                     self.need_param(name, &ctx)?;
+                    if self.parameters[name].unit() != Unit::Deg {
+                        return invalid(format!("{ctx}: angle parameter {name} needs unit deg"));
+                    }
                 }
                 Relation::ParallelOffset { faces, thickness } => {
                     self.need_face(&faces[0], &ctx)?;
@@ -541,7 +557,7 @@ impl Measurements {
                     face,
                     offset,
                 } => {
-                    self.need_corner(point, &ctx)?;
+                    self.need_room_corner(point, &ctx)?;
                     self.need_face(face, &ctx)?;
                     if let Some(o) = offset {
                         self.need_param(o, &ctx)?;
@@ -560,7 +576,7 @@ impl Measurements {
                 DimTarget::Distance { from, to } => {
                     self.need_face(from, &ctx)?;
                     if !self.faces.contains_key(to) {
-                        self.need_corner(to, &ctx)?;
+                        self.need_room_corner(to, &ctx)?;
                     }
                 }
             }
@@ -593,6 +609,17 @@ impl Measurements {
             let ctx = format!("reference {id}");
             match r {
                 Reference::PlanImage(p) => {
+                    for axis in [Axis::X, Axis::Y] {
+                        let n = p.scale.iter().filter(|a| a.axis == axis).count();
+                        if n != 1 {
+                            return invalid(format!(
+                                "{ctx}: needs one {axis:?} scale anchor, has {n}"
+                            ));
+                        }
+                    }
+                    if let Some(a) = p.scale.iter().find(|a| !a.m.is_finite() || a.m <= 0.0) {
+                        return invalid(format!("{ctx}: scale anchor of {} m", a.m));
+                    }
                     for c in p.scale.iter().flat_map(|a| [&a.from, &a.to]) {
                         if !p.corners.contains_key(c) {
                             return invalid(format!("{ctx}: scale corner {c} has no pick"));

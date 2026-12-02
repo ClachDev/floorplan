@@ -169,7 +169,6 @@ pub fn outdoor_polygon(m: &Measurements, sol: &Solution, o: &Outdoor) -> Option<
     }
 }
 
-/// Distance from the line of face `from` to the first corner of `to`, as the tape reads it.
 /// Distance from a face's line to a corner, or to the midpoint of another face.
 pub fn distance(m: &Measurements, sol: &Solution, from: &str, to: &str) -> f64 {
     let f = &m.faces[from];

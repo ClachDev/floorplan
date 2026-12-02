@@ -42,13 +42,23 @@ fn solve_spd(m: DMatrix<f64>, b: &DVector<f64>) -> DVector<f64> {
     }
 }
 
-/// Inverse of the information matrix; the pseudo-inverse when it is singular.
+/// Inverse of the information matrix. When it is singular, a ridge of `RIDGE` times its largest
+/// diagonal entry is added first, so a direction nothing measures gets a variance about 1e9 times
+/// the best-measured one's: its sigma reads as unknown, not as zero.
 pub(crate) fn covariance(a: DMatrix<f64>) -> DMatrix<f64> {
-    match a.clone().cholesky() {
+    if let Some(ch) = a.clone().cholesky() {
+        return ch.inverse();
+    }
+    let n = a.nrows();
+    let lambda = RIDGE * a.diagonal().max().max(f64::MIN_POSITIVE);
+    let ridged = a + DMatrix::identity(n, n) * lambda;
+    match ridged.clone().cholesky() {
         Some(ch) => ch.inverse(),
-        None => a.pseudo_inverse(1e-12).expect("SVD pseudo-inverse"),
+        None => ridged.pseudo_inverse(0.0).expect("SVD pseudo-inverse"),
     }
 }
+
+const RIDGE: f64 = 1e-9;
 
 fn dot(a: &[f64], b: &[f64]) -> f64 {
     a.iter().zip(b).map(|(x, y)| x * y).sum()
@@ -187,8 +197,8 @@ impl Solution {
         ))
     }
 
-    /// Value of a parameter in solver units (metres, radians), whether it was estimated, and its
-    /// gradient when it was.
+    /// Value of a parameter in solver units (metres, radians), and its column when it was
+    /// estimated.
     pub fn param(&self, name: &str) -> Option<(f64, Option<usize>)> {
         self.prob.params.get(name).map(|pv| match *pv {
             PVal::Var(i) => (self.x[i], Some(i)),
@@ -225,5 +235,17 @@ impl Solution {
 
     pub fn unknowns(&self) -> usize {
         self.prob.n
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unmeasured_direction_has_a_large_variance() {
+        let cov = covariance(DMatrix::from_diagonal(&DVector::from_vec(vec![4.0, 0.0])));
+        assert!((cov[(0, 0)] - 0.25).abs() < 1e-6);
+        assert!(cov[(1, 1)] > 1e6, "variance {}", cov[(1, 1)]);
     }
 }
