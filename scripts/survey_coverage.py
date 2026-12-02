@@ -3,8 +3,9 @@
 
     python3 scripts/survey_coverage.py <survey.json> [data/measurements.json]
 
-survey.json was deleted when measurements.json replaced it; recover it with
-    git show 6c68975:data/survey.json > /tmp/survey.json
+survey.json was deleted when measurements.json replaced it; recover it from the commit before
+the one that deleted it:
+    git show "$(git log --format=%h --diff-filter=D -1 -- data/survey.json)^:data/survey.json" > /tmp/survey.json
 """
 import json, re, sys
 
@@ -33,7 +34,7 @@ def noted(obj, path=""):
 def locate(key, raw, m):
     openings = {o["id"]: o for o in m["openings"]}
     if key == "savedAt":
-        return "provenance.tape.saved_at" if m.get("provenance", {}).get("tape", {}).get("saved_at") == raw else None
+        return "sources.tape.date" if m["sources"]["tape"].get("date") == raw else None
     if key in m.get("unresolved", {}):
         return "unresolved" if m["unresolved"][key] == raw else None
     if key.startswith("windows."):

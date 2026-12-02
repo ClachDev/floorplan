@@ -21,22 +21,26 @@ least squares finds the corners and wall thicknesses that break them least. Desi
 
 ## `data/measurements.json`
 
-Lengths are in metres. The plan frame has x east and y south; `settings.origin.corner` sits at
-(0, 0). Every value names its `source`: `tape`, `site`, `assumed`, `unknown`, or a reference id.
+`units` is `"m"`, the only unit. The plan frame has x east and y south; each floor's origin corner
+sits at (0, 0). Every `source` names an entry in `sources` or a reference.
 
 | Key | Holds |
 |---|---|
-| `settings` | `complete_sigma` (the check threshold), the origin corner, default sigmas |
+| `settings` | `complete_sigma` (the check threshold), default sigmas |
+| `sources` | where readings come from, each with a `kind` (`tape`, `site`, `assumed`, `unknown`, `sketch`), `date`, `note` |
 | `parameters` | values the solver estimates: wall thicknesses, the slant `alpha`, `ceiling`, `door_height`; each with `prior`, `sigma`, `source`, `note` |
+| `floors` | per floor: `name`, `elevation` (m), `height` (a parameter), `origin` corner |
 | `sketch` | an initial position per corner; the solver starts from it |
-| `rooms` | name, Home Assistant `area_id`, corners clockwise on the plan |
-| `faces` | inner wall faces: corners, room, thickness parameter, `kind` (what lies beyond) |
+| `rooms` | name, `floor`, `kind` (`indoor` or `outdoor`), Home Assistant `area_id`, corners clockwise on the plan |
+| `faces` | inner faces: corners, room, thickness parameter (`null` for no wall), `kind` (what lies beyond: `exterior`, `party`, `stair`, `interior`, `open`) |
 | `constraints` | `horizontal`, `vertical`, `angle`, `parallel_offset`, `collinear`, `point_on_face` |
-| `dimensions` | taped face lengths and face-to-face distances |
+| `dimensions` | taped readings: `length` of a face, `distance` from a face, `between` two corners |
 | `openings` | windows and doors: face, corner, offset, width, height, sill, swing |
 | `references` | the 2020 plan (`plan_image`) and the August lidar map (`occupancy_map`) |
-| `outdoor` | the balcony |
 | `unresolved` | survey fields whose meaning is unclear, kept raw |
+
+- A field the format does not define is an error, named by its path.
+- The solve handles one floor; a second floor is rejected until it handles more.
 
 - A room lists its corners clockwise on the plan, which tells each face which side is inside.
   The solver rejects a room whose sketch corners run anticlockwise.
@@ -52,8 +56,15 @@ Lengths are in metres. The plan frame has x east and y south; `settings.origin.c
   wall's centreline is two or more room corners a wall thickness apart.
 - A `distance` runs from a face's line to a corner, or to the midpoint of another face. It fits as
   one reading.
+- A `between` reading is the straight distance between two corners, such as a room diagonal.
 - A plan image supplies the scaled length of every face with both corners picked and no taped
-  length.
+  length. Its picks are in `frame`: the image turned clockwise by `rotate_deg`, then resized to
+  `width` x `height`. It needs one scale anchor per axis.
+- Occupancy-map segments are in map metres: x is the pixel column times `resolution`, y the row
+  times `resolution`.
+- An outdoor room, such as the balcony, has only `open` faces with no thickness. Constraints place
+  it: `parallel_offset` from each wall it lies against, at that wall's thickness. `point_on_face`
+  takes an `offset_scale`; 0.5 puts a corner on a wall's centreline.
 
 ## Adding a reading
 
@@ -74,6 +85,10 @@ floorplan check                      # lists failing items and the next readings
 floorplan check --json               # the same report as JSON
 python3 render.py                    # draws out/plan.html from out/plan.json
 ```
+
+`plan.json` keeps indoor rooms under `rooms` and outdoor rooms under `outdoor`. Each edge lists
+its `evidence`: the source kind of a length reading, `occupancy_map`, `plan_image`. `floorplan
+solve` prints it, with `-` for a face that only relations to other faces fix.
 
 Every solve reports its fit in `plan.json` under `fit`. The cost is the sum of squared residuals
 in sigmas; a solve that matches its evidence scores about 1 per degree of freedom.
@@ -112,6 +127,8 @@ cargo run --release --example bench     # solve time
 - `tests/parity.rs` pins the original model (`tests/fixtures/parity/`) to the `plan.json` that
   `solver.py` wrote: vertices and alpha within 1e-6 m, edge sigmas within 1e-4.
 - `tests/check.rs` runs `check()` on a synthetic two-room plan.
+- `tests/validate.rs` changes one field of the parity model at a time: undefined ids, unknown
+  fields, sources, floors, outdoor faces and scale anchors are rejected.
 - `tests/fit.rs` mirrors and turns rooms in the parity model's sketch: a mirrored room is rejected,
   a turned room folds and fails the fit.
 - `tests/ground_truth.rs` builds a three-room plan from wall centrelines and thicknesses and
