@@ -251,6 +251,8 @@ pub enum DimTarget {
     /// Perpendicular distance from the line of face `from` to the corners of face `to`, or to the
     /// corner `to`.
     Distance { from: String, to: String },
+    /// Straight-line distance between two corners, such as a room diagonal.
+    Between { a: String, b: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -573,6 +575,10 @@ impl Measurements {
             let ctx = format!("dimension {i}");
             match &d.target {
                 DimTarget::Length { face } => self.need_face(face, &ctx)?,
+                DimTarget::Between { a, b } => {
+                    self.need_room_corner(a, &ctx)?;
+                    self.need_room_corner(b, &ctx)?;
+                }
                 DimTarget::Distance { from, to } => {
                     self.need_face(from, &ctx)?;
                     if !self.faces.contains_key(to) {

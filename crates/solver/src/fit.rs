@@ -52,6 +52,7 @@ pub(crate) fn origin_label(m: &Measurements, o: &ResidualOrigin) -> String {
         ResidualOrigin::Dimension(i) => match &m.dimensions[*i].target {
             DimTarget::Length { face } => format!("dimension {i}: length {face}"),
             DimTarget::Distance { from, to } => format!("dimension {i}: distance {from} -> {to}"),
+            DimTarget::Between { a, b } => format!("dimension {i}: between {a} and {b}"),
         },
         ResidualOrigin::PlanLength { reference, face } => format!("{reference}: length {face}"),
         ResidualOrigin::Segment { reference, index } => {

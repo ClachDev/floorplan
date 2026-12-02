@@ -233,6 +233,11 @@ fn measurements(s: &Survey, mut rng: Option<&mut Rng>) -> Measurements {
             "value": distance(from, corner(to)) + noise(TAPE), "sigma": TAPE, "source": "tape"
         }));
     }
+    let (p, q) = (corner("C_nw"), corner("C_se"));
+    dimensions.push(json!({
+        "kind": "between", "a": "C_nw", "b": "C_se",
+        "value": (q[0] - p[0]).hypot(q[1] - p[1]) + noise(TAPE), "sigma": TAPE, "source": "tape"
+    }));
 
     let mut segments = Vec::new();
     for (f, ..) in FACES.iter().filter(|x| x.0 != "B_w1") {

@@ -428,6 +428,11 @@ impl Problem {
                         value: d.value,
                     }
                 }
+                DimTarget::Between { a, b } => Kind::Length {
+                    a: self.corners[a],
+                    b: self.corners[b],
+                    value: d.value,
+                },
                 DimTarget::Distance { from, to } => {
                     let q = match self.faces.get(to) {
                         Some(t) => [t.a, t.b],

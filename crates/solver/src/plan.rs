@@ -282,6 +282,11 @@ fn tape_residuals_json(m: &Measurements, sol: &Solution) -> Map<String, Value> {
                 let (len, _) = sol.face_length(face).unwrap();
                 (face.clone(), json!(len - d.value))
             }
+            DimTarget::Between { a, b } => {
+                let (p, q) = (sol.corner(a).unwrap(), sol.corner(b).unwrap());
+                let r = (q[0] - p[0]).hypot(q[1] - p[1]) - d.value;
+                (format!("{a}<->{b}"), json!(r))
+            }
             DimTarget::Distance { from, to } => {
                 let r = distance(m, sol, from, to) - d.value;
                 (format!("{from}->{to}"), json!(r))
