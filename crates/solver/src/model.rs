@@ -117,6 +117,7 @@ impl Parameter {
 pub struct Room {
     pub name: String,
     pub area_id: Option<String>,
+    /// Clockwise on the plan, so that every face knows which side is inside.
     pub corners: Vec<String>,
 }
 
@@ -463,6 +464,12 @@ impl Measurements {
             }
             for c in &room.corners {
                 corner(c, &format!("room {id}"))?;
+            }
+            let poly: Vec<[f64; 2]> = room.corners.iter().map(|c| self.sketch[c]).collect();
+            if crate::plan::signed_area(&poly) <= 0.0 {
+                return err(format!(
+                    "room {id}: corners must run clockwise on the plan (x east, y south); in the sketch they run anticlockwise"
+                ));
             }
         }
         for (id, f) in &self.faces {

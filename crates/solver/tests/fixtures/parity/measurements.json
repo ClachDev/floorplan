@@ -89,8 +89,8 @@
   "rooms": {
     "living": {"name": "Living room", "area_id": "living_room", "corners": ["L_nw", "L_ne", "L_se", "L_sw"]},
     "office": {"name": "Office", "area_id": "office", "corners": ["O_nw", "O_ne", "O_se", "O_sw"]},
-    "second": {"name": "Second bedroom", "area_id": "guest_room", "corners": ["S_ne", "S_nw", "S_w", "S_s", "S_se"]},
-    "hall": {"name": "Hall", "area_id": "hall", "corners": ["H_ne", "H_nk", "H_w1", "H_w2", "H_sw", "H_cw", "H_cn", "H_se"]},
+    "second": {"name": "Second bedroom", "area_id": "guest_room", "corners": ["S_ne", "S_se", "S_s", "S_w", "S_nw"]},
+    "hall": {"name": "Hall", "area_id": "hall", "corners": ["H_ne", "H_se", "H_cn", "H_cw", "H_sw", "H_w2", "H_w1", "H_nk"]},
     "end_cupboard": {"name": "End cupboard", "area_id": null, "corners": ["Y_ne", "Y_se", "Y_sw", "Y_nw"]},
     "hall_cupboard": {"name": "Hall cupboard", "area_id": null, "corners": ["C_nw", "C_ne", "C_se", "C_sw"]},
     "bedroom": {"name": "Bedroom", "area_id": "bedroom", "corners": ["B_nw", "B_ne", "B_se", "B_sw"]},

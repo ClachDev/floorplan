@@ -24,22 +24,22 @@ fn isect(p: P, d: P, q: P, e: P) -> P {
     [p[0] + d[0] * s, p[1] + d[1] * s]
 }
 
-pub fn polygon_area(poly: &[P]) -> f64 {
+/// Area of a polygon, positive when its corners run clockwise on the plan (x east, y south).
+pub fn signed_area(poly: &[P]) -> f64 {
     let mut s = 0.0;
     for i in 0..poly.len() {
         let (p, q) = (poly[i], poly[(i + 1) % poly.len()]);
         s += p[0] * q[1] - p[1] * q[0];
     }
-    s.abs() / 2.0
+    s / 2.0
+}
+
+pub fn polygon_area(poly: &[P]) -> f64 {
+    signed_area(poly).abs()
 }
 
 fn orientation(poly: &[P]) -> f64 {
-    let mut s = 0.0;
-    for i in 0..poly.len() {
-        let (p, q) = (poly[i], poly[(i + 1) % poly.len()]);
-        s += p[0] * q[1] - p[1] * q[0];
-    }
-    if s > 0.0 {
+    if signed_area(poly) > 0.0 {
         1.0
     } else {
         -1.0
@@ -290,5 +290,6 @@ pub fn plan_json(m: &Measurements, sol: &Solution) -> Value {
         params.insert(name.clone(), entry);
     }
     out.insert("parameters".into(), Value::Object(params));
+    out.insert("fit".into(), json!(crate::fit::fit(m, sol)));
     Value::Object(out)
 }

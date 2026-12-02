@@ -5,12 +5,14 @@
 //! `plan.json`. [`check`] reports which readings the survey still needs.
 
 pub mod check;
+pub mod fit;
 pub mod model;
 pub mod plan;
 mod problem;
 mod solve;
 
 pub use check::{check, CheckReport};
+pub use fit::{fit, Fit};
 pub use model::Measurements;
 pub use problem::{ResidualOrigin, SolveOptions};
 pub use solve::{solve, solve_with, Grad, Solution};

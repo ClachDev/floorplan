@@ -29,7 +29,7 @@ Lengths are in metres. The plan frame has x east and y south; `settings.origin.c
 | `settings` | `complete_sigma` (the check threshold), the origin corner, default sigmas |
 | `parameters` | values the solver estimates: wall thicknesses, the slant `alpha`, `ceiling`, `door_height`; each with `prior`, `sigma`, `source`, `note` |
 | `sketch` | an initial position per corner; the solver starts from it |
-| `rooms` | name, Home Assistant `area_id`, corners in order |
+| `rooms` | name, Home Assistant `area_id`, corners clockwise on the plan |
 | `faces` | inner wall faces: corners, room, thickness parameter, `kind` (what lies beyond) |
 | `constraints` | `horizontal`, `vertical`, `angle`, `parallel_offset`, `collinear`, `point_on_face` |
 | `dimensions` | taped face lengths and face-to-face distances |
@@ -38,6 +38,8 @@ Lengths are in metres. The plan frame has x east and y south; `settings.origin.c
 | `outdoor` | the balcony |
 | `unresolved` | survey fields whose meaning is unclear, kept raw |
 
+- A room lists its corners clockwise on the plan, which tells each face which side is inside.
+  The solver rejects a room whose sketch corners run anticlockwise.
 - A constraint's `basis` sets how it applies:
   - `observed`: at the default sigma (2 mm direction, 5 mm offset).
   - `assumed`: at its own `sigma`, with a `note`.
@@ -63,15 +65,24 @@ Add the value with `"source": "tape"`, then run `floorplan check`.
 
 ```
 cargo install --path crates/cli     # or: cargo run --release -p floorplan-cli --
-floorplan solve                      # writes out/plan.json, prints residuals and parameters
+floorplan solve                      # writes out/plan.json, prints residuals and parameters; exits 1 on a failed fit
 floorplan check                      # lists failing items and the next readings; exits 1 if incomplete
 floorplan check --json               # the same report as JSON
 python3 render.py                    # draws out/plan.html from out/plan.json
 ```
 
+Every solve reports its fit in `plan.json` under `fit`. The cost is the sum of squared residuals
+in sigmas; a solve that matches its evidence scores about 1 per degree of freedom.
+- A solve fails its fit when the cost exceeds 3 per degree of freedom, or when a room's solved
+  corners run anticlockwise (the room has folded over its own walls).
+- A wrong reading, or a sketch far from the true plan, causes either failure.
+- `floorplan solve` still writes `plan.json`. It prints the folded rooms and the worst evidence on
+  stderr and exits 1.
+
 `floorplan check` solves without the plan image's lengths. It classifies every face length,
 parameter and opening field as measured, derived, assumed or missing at `complete_sigma`. It then
-picks readings greedily, each with up to three alternatives. `render.py` needs numpy;
+picks readings greedily, each with up to three alternatives. A survey whose full solve fails its
+fit is incomplete. `render.py` needs numpy;
 `lidar_lines.py` needs ImageMagick's `convert`.
 
 ## WebAssembly
@@ -97,3 +108,5 @@ cargo run --release --example bench     # solve time
 - `tests/parity.rs` pins the original model (`tests/fixtures/parity/`) to the `plan.json` that
   `solver.py` wrote: vertices and alpha within 1e-6 m, edge sigmas within 1e-4.
 - `tests/check.rs` runs `check()` on a synthetic two-room plan.
+- `tests/fit.rs` mirrors and turns rooms in the parity model's sketch: a mirrored room is rejected,
+  a turned room folds and fails the fit.

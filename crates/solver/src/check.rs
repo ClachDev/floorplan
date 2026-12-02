@@ -10,8 +10,10 @@
 use nalgebra::{DMatrix, DVector};
 use serde::Serialize;
 
+pub use crate::fit::Strained;
+use crate::fit::{fit, strain, Fit};
 use crate::model::*;
-use crate::problem::{ResidualOrigin, SolveOptions};
+use crate::problem::SolveOptions;
 use crate::solve::{solve, solve_with, Solution};
 use crate::Error;
 
@@ -125,13 +127,6 @@ pub struct Candidates {
     pub near_collinear: Vec<NearCollinear>,
 }
 
-#[derive(Debug, Clone, Serialize)]
-pub struct Strained {
-    pub origin: String,
-    /// Root mean square of the origin's whitened residuals, in sigmas.
-    pub sigmas: f64,
-}
-
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Counts {
     pub measured: usize,
@@ -143,7 +138,10 @@ pub struct Counts {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct CheckReport {
+    /// Every item passes and the full solve fits its evidence.
     pub complete: bool,
+    /// Fit of the full solve, which the check starts from.
+    pub fit: Fit,
     pub threshold: f64,
     pub counts: Counts,
     pub items: Vec<Item>,
@@ -217,34 +215,6 @@ struct Scored {
     failing_after: usize,
     excess_after: f64,
     resolves: Vec<usize>,
-}
-
-fn origin_label(m: &Measurements, o: &ResidualOrigin) -> String {
-    match o {
-        ResidualOrigin::Origin => format!("origin {}", m.settings.origin.corner),
-        ResidualOrigin::Constraint(i) => {
-            let c = &m.constraints[*i];
-            format!(
-                "constraint {i}: {} {}",
-                c.relation.kind(),
-                c.relation.subjects().join(" ")
-            )
-        }
-        ResidualOrigin::Dimension(i) => match &m.dimensions[*i].target {
-            DimTarget::Length { face } => format!("dimension {i}: length {face}"),
-            DimTarget::Distance { from, to } => format!("dimension {i}: distance {from} -> {to}"),
-        },
-        ResidualOrigin::PlanLength { reference, face } => format!("{reference}: length {face}"),
-        ResidualOrigin::Segment { reference, index } => {
-            let face = match &m.references[reference] {
-                Reference::OccupancyMap(om) => om.segments[*index].face.as_str(),
-                _ => "",
-            };
-            format!("{reference}: segment {index} on {face}")
-        }
-        ResidualOrigin::Prior(p) => format!("parameter {p}: prior"),
-        ResidualOrigin::Sketch(c) => format!("sketch {c}"),
-    }
 }
 
 pub fn check(m: &Measurements) -> Result<CheckReport, Error> {
@@ -513,27 +483,15 @@ fn report(m: &Measurements, sol: &Solution, full: &Solution) -> CheckReport {
         .collect();
     let near_collinear = near_collinear(m, full);
 
-    let mut by_origin: indexmap::IndexMap<String, (f64, usize)> = indexmap::IndexMap::new();
-    for (o, r) in sol.residual_origins() {
-        if matches!(o, ResidualOrigin::Sketch(_)) {
-            continue;
-        }
-        let e = by_origin.entry(origin_label(m, o)).or_insert((0.0, 0));
-        e.0 += r * r;
-        e.1 += 1;
-    }
-    let mut strained: Vec<Strained> = by_origin
+    let strained: Vec<Strained> = strain(m, sol)
         .into_iter()
-        .map(|(origin, (ss, n))| Strained {
-            origin,
-            sigmas: (ss / n as f64).sqrt(),
-        })
         .filter(|s| s.sigmas >= STRAIN)
         .collect();
-    strained.sort_by(|a, b| b.sigmas.total_cmp(&a.sigmas));
+    let fit = fit(m, full);
 
     CheckReport {
-        complete: failing.is_empty(),
+        complete: failing.is_empty() && fit.ok,
+        fit,
         threshold: thr,
         counts,
         items,

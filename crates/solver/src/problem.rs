@@ -28,15 +28,15 @@ impl PVal {
 pub(crate) struct FaceIx {
     pub a: usize,
     pub b: usize,
-    pub room: usize,
     /// `a -> b` follows the room's corner order.
     pub fwd: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Sign {
-    /// Signed along the face's outward normal, from the room polygon's orientation.
-    Out { room: usize, fwd: bool },
+    /// Signed along the face's outward normal. Room corners run clockwise on the plan, so the
+    /// outward normal lies to the left of a face walked in room order.
+    Out { fwd: bool },
     /// Unsigned distance.
     Abs,
 }
@@ -132,7 +132,6 @@ impl Jac {
 
 pub(crate) struct Problem {
     pub corners: IndexMap<String, usize>,
-    pub rooms: Vec<Vec<usize>>,
     pub faces: IndexMap<String, FaceIx>,
     /// Every parameter with a value: estimated (`Var`) or held (`Const`, solver units).
     pub params: IndexMap<String, PVal>,
@@ -190,17 +189,6 @@ impl Problem {
                 )));
             }
         }
-        let room_ids: IndexMap<String, usize> = m
-            .rooms
-            .keys()
-            .enumerate()
-            .map(|(i, k)| (k.clone(), i))
-            .collect();
-        let rooms: Vec<Vec<usize>> = m
-            .rooms
-            .values()
-            .map(|r| r.corners.iter().map(|c| corners[c]).collect())
-            .collect();
         let mut faces = IndexMap::new();
         for (id, f) in &m.faces {
             let room = &m.rooms[&f.room];
@@ -212,7 +200,6 @@ impl Problem {
                 FaceIx {
                     a: corners[&f.from],
                     b: corners[&f.to],
-                    room: room_ids[&f.room],
                     fwd,
                 },
             );
@@ -303,10 +290,7 @@ impl Problem {
         let face_line = |f: &str, q: usize, sign: bool, off: PVal| {
             let fx = faces[f];
             let s = if sign {
-                Sign::Out {
-                    room: fx.room,
-                    fwd: fx.fwd,
-                }
+                Sign::Out { fwd: fx.fwd }
             } else {
                 Sign::Abs
             };
@@ -507,7 +491,6 @@ impl Problem {
 
         Ok(Problem {
             corners,
-            rooms,
             faces,
             params,
             maps,
@@ -522,26 +505,10 @@ impl Problem {
         [x[2 * c], x[2 * c + 1]]
     }
 
-    /// +1 if the room polygon turns counter-clockwise in (x, y), else -1.
-    pub fn orientation(&self, x: &[f64], room: usize) -> f64 {
-        let r = &self.rooms[room];
-        let mut s = 0.0;
-        for i in 0..r.len() {
-            let p = Self::corner(x, r[i]);
-            let q = Self::corner(x, r[(i + 1) % r.len()]);
-            s += p[0] * q[1] - p[1] * q[0];
-        }
-        if s > 0.0 {
-            1.0
-        } else {
-            -1.0
-        }
-    }
-
     /// Unit normal of a face pointing out of its room.
     pub fn normal_out(&self, x: &[f64], face: &FaceIx) -> [f64; 2] {
         let n = line_normal(Self::corner(x, face.a), Self::corner(x, face.b));
-        let s = -self.orientation(x, face.room) * if face.fwd { 1.0 } else { -1.0 };
+        let s = out_sign(face.fwd);
         [s * n[0], s * n[1]]
     }
 
@@ -554,13 +521,10 @@ impl Problem {
             j.vals.clear();
             j.indptr.push(0);
         }
-        let orient: Vec<f64> = (0..self.rooms.len())
-            .map(|i| self.orientation(x, i))
-            .collect();
         let mut g: Vec<(usize, f64)> = Vec::with_capacity(16);
         for res in &self.residuals {
             g.clear();
-            let f = eval_kind(&res.kind, x, &orient, &mut g);
+            let f = eval_kind(&res.kind, x, &mut g);
             r.push(f / res.sigma);
             if let Some(j) = jac.as_deref_mut() {
                 for &(c, v) in &g {
@@ -573,13 +537,21 @@ impl Problem {
     }
 }
 
+fn out_sign(fwd: bool) -> f64 {
+    if fwd {
+        -1.0
+    } else {
+        1.0
+    }
+}
+
 fn push2(g: &mut Vec<(usize, f64)>, c: usize, v: [f64; 2]) {
     g.push((2 * c, v[0]));
     g.push((2 * c + 1, v[1]));
 }
 
 /// Value of one residual before whitening, with its gradient appended to `g`.
-fn eval_kind(k: &Kind, x: &[f64], orient: &[f64], g: &mut Vec<(usize, f64)>) -> f64 {
+fn eval_kind(k: &Kind, x: &[f64], g: &mut Vec<(usize, f64)>) -> f64 {
     let p = |c: usize| [x[2 * c], x[2 * c + 1]];
     match *k {
         Kind::Fix { col, value } => {
@@ -635,7 +607,7 @@ fn eval_kind(k: &Kind, x: &[f64], orient: &[f64], g: &mut Vec<(usize, f64)>) -> 
             let uv = u[0] * v[0] + u[1] * v[1];
             let dd = [(v[0] - u[0] * uv) / l, (v[1] - u[1] * uv) / l];
             let s = match sign {
-                Sign::Out { room, fwd } => -orient[room] * if fwd { 1.0 } else { -1.0 },
+                Sign::Out { fwd } => out_sign(fwd),
                 Sign::Abs => {
                     if dist < 0.0 {
                         -1.0
@@ -679,7 +651,6 @@ mod tests {
         let x: Vec<f64> = vec![
             0.1, 0.2, 2.3, 0.4, 2.1, 1.9, -0.2, 2.2, 0.31, 0.12, 0.25, -0.4, 1.01,
         ];
-        let rooms = vec![vec![0, 1, 2, 3]];
         let kinds = [
             Kind::Fix { col: 8, value: 0.3 },
             Kind::Level {
@@ -701,7 +672,7 @@ mod tests {
             Kind::Offset {
                 la: 0,
                 lb: 1,
-                sign: Sign::Out { room: 0, fwd: true },
+                sign: Sign::Out { fwd: true },
                 o: 0,
                 q: 2,
                 off: PVal::Var(9),
@@ -721,21 +692,9 @@ mod tests {
                 q: 3,
             },
         ];
-        let prob = Problem {
-            corners: IndexMap::new(),
-            rooms,
-            faces: IndexMap::new(),
-            params: IndexMap::new(),
-            maps: IndexMap::new(),
-            n: x.len(),
-            x0: x.clone(),
-            residuals: vec![],
-            image_lengths: IndexMap::new(),
-        };
         for k in &kinds {
-            let orient: Vec<f64> = (0..1).map(|i| prob.orientation(&x, i)).collect();
             let mut g = Vec::new();
-            eval_kind(k, &x, &orient, &mut g);
+            eval_kind(k, &x, &mut g);
             let mut dense = vec![0.0; x.len()];
             for (c, v) in g {
                 dense[c] += v;
@@ -747,8 +706,8 @@ mod tests {
                 let mut xm = x.clone();
                 xm[i] -= h;
                 let mut tmp = Vec::new();
-                let fp = eval_kind(k, &xp, &orient, &mut tmp);
-                let fm = eval_kind(k, &xm, &orient, &mut tmp);
+                let fp = eval_kind(k, &xp, &mut tmp);
+                let fm = eval_kind(k, &xm, &mut tmp);
                 let fd = (fp - fm) / (2.0 * h);
                 assert!(
                     (fd - dense[i]).abs() < 1e-7,

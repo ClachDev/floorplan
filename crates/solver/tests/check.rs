@@ -98,6 +98,23 @@ fn removing_a_length_fails_and_suggests_it() {
 }
 
 #[test]
+fn a_slip_in_a_reading_fails_the_fit() {
+    let mut v = two_rooms();
+    v["dimensions"].as_array_mut().unwrap().push(json!({
+        "kind": "length", "face": "A_s", "value": 4.5, "sigma": 0.01, "source": "tape"
+    }));
+    let r = check(&measurements(&v)).unwrap();
+    assert!(r.failing.is_empty());
+    assert!(!r.fit.ok);
+    assert!(!r.complete);
+    let worst = &r.fit.worst[0].origin;
+    assert!(
+        worst.contains("length A_s") || worst.contains("length A_n"),
+        "{worst}"
+    );
+}
+
+#[test]
 fn an_unknown_opening_field_gets_its_own_reading() {
     let mut v = two_rooms();
     v["openings"][0]["offset"] = json!({"value": 1.0, "source": "unknown"});
