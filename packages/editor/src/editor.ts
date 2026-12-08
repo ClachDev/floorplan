@@ -1772,7 +1772,7 @@ export class FloorplanEditor extends LitElement {
       const p = c[cornerKey(corners[0])];
       return html`<div class="panel"><h3>Corner of ${this.cornerLabel(corners[0])}</h3>
         <div>solved ${p?.map((v) => v.toFixed(3)).join(", ")} m</div>
-        <div class="muted">Select a second corner to tape the distance between them.</div></div>`;
+        <div class="muted">Select another corner to tape the distance between them.</div></div>`;
     }
     const [a, b] = corners;
     const [pa, pb] = [c[cornerKey(a)], c[cornerKey(b)]];
