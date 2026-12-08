@@ -1,18 +1,18 @@
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig, type Plugin } from "vite";
-import { measurementsApi } from "./server/api.js";
+import { homeApi } from "./server/api.js";
 
 const repo = resolve(fileURLToPath(new URL(".", import.meta.url)), "..");
-const measurements = process.env.FLOORPLAN_MEASUREMENTS;
+const home = process.env.FLOORPLAN_HOME;
 
-/** The dev server edits one file, named by `pnpm dev <measurements.json>`; there is no default. */
+/** The dev server edits one home, named by `pnpm dev <home directory>`; there is no default. */
 function api(): Plugin {
-  if (measurements) return measurementsApi({ measurements: resolve(measurements) });
+  if (home) return homeApi({ home: resolve(home) });
   return {
-    name: "floorplan-measurements-required",
+    name: "floorplan-home-required",
     configureServer() {
-      throw new Error("name the measurements file: pnpm dev <measurements.json> [--host]");
+      throw new Error("name the home directory: pnpm dev <home directory> [--host]");
     },
   };
 }

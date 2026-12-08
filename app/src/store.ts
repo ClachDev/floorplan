@@ -1,8 +1,9 @@
-// Saves the measurements file through the dev server. A file that does not exist yet loads as a
-// new survey, and the first save creates it. Unsaved edits wait in localStorage until a save
-// succeeds, and are retried after a network loss.
+// Saves a home's measurements.json through the dev server. A home without one loads blank, and
+// the first save creates the file. Each save is validated against measurements.schema.json
+// first. Unsaved edits wait in localStorage, per home, until a save succeeds, and are retried
+// after a network loss.
 
-import { commands, type Measurements } from "@floorplan/editor";
+import { schemaErrors, type Measurements } from "@floorplan/editor";
 
 export type SaveState = "loading" | "new" | "saved" | "pending" | "saving" | "offline" | "conflict" | "error";
 
@@ -22,7 +23,7 @@ interface Draft {
   base: string | null;
 }
 
-/** Unsaved edits are kept per file: the server names each file by a hash of its path. */
+/** Unsaved edits are kept per home: the server names each home by a hash of its path. */
 const keyOf = (id: string) => `floorplan-editor:unsaved:${id}`;
 
 export class MeasurementsStore extends EventTarget {
@@ -30,9 +31,9 @@ export class MeasurementsStore extends EventTarget {
   message = "";
   /** ETag of the file on the server; null while it does not exist. */
   etag: string | null = null;
-  /** The file's name, as the server reports it. */
-  file = "";
-  /** The file's identity, as the server reports it. */
+  /** The home directory's name, as the server reports it. */
+  home = "";
+  /** The home's identity, as the server reports it. */
   private id = "";
   private doc: Measurements | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
@@ -76,9 +77,9 @@ export class MeasurementsStore extends EventTarget {
     }
   }
 
-  /** The file, or the unsaved edits made on it; a new survey when the file does not exist. Edits
-   * made on an older file are a conflict. */
-  async load(): Promise<Measurements> {
+  /** The file, or the unsaved edits made on it; null, a blank home, when the file does not exist.
+   * Edits made on an older file are a conflict. */
+  async load(): Promise<Measurements | null> {
     const { doc, etag } = await this.fetchFile();
     this.etag = etag;
     const draft = this.readDraft();
@@ -94,9 +95,9 @@ export class MeasurementsStore extends EventTarget {
       return draft.doc;
     }
     if (!doc) {
-      this.doc = commands.newSurvey();
+      this.doc = null;
       this.set("new", "draw the first room to create it");
-      return this.doc;
+      return null;
     }
     this.doc = doc;
     this.set("saved");
@@ -105,7 +106,7 @@ export class MeasurementsStore extends EventTarget {
 
   private async fetchFile(): Promise<{ doc: Measurements | null; etag: string | null }> {
     const res = await this.fetch(this.url, { cache: "no-store" });
-    this.file = res.headers.get("X-Floorplan-File") ?? this.file;
+    this.home = res.headers.get("X-Floorplan-Home") ?? this.home;
     this.id = res.headers.get("X-Floorplan-Id") ?? this.id;
     if (res.status === 404) return { doc: null, etag: null };
     if (!res.ok) throw new Error(`GET ${this.url}: ${res.status}`);
@@ -136,6 +137,11 @@ export class MeasurementsStore extends EventTarget {
   }
 
   private async put(doc: Measurements): Promise<void> {
+    const errors = schemaErrors(doc);
+    if (errors.length) {
+      this.set("error", `not saved: the document breaks measurements.schema.json: ${errors.slice(0, 3).join("; ")}`);
+      return;
+    }
     this.set("saving");
     let res: Response;
     try {
@@ -150,7 +156,7 @@ export class MeasurementsStore extends EventTarget {
       return;
     }
     if (res.status === 409 || res.status === 412) {
-      this.set("conflict", `${this.file || "the file"} changed on disk since it was loaded`);
+      this.set("conflict", `${this.home || "the home"}'s measurements.json changed on disk since it was loaded`);
       return;
     }
     if (!res.ok) {
@@ -170,11 +176,11 @@ export class MeasurementsStore extends EventTarget {
 
   /** Ends a conflict: `theirs` reloads the file and drops the edits; `mine` writes the edits over
    * it. Returns the document now current. */
-  async resolve(choice: "theirs" | "mine"): Promise<Measurements> {
+  async resolve(choice: "theirs" | "mine"): Promise<Measurements | null> {
     const { doc, etag } = await this.fetchFile();
     this.etag = etag;
     if (choice === "theirs" || !this.doc) {
-      this.doc = doc ?? commands.newSurvey();
+      this.doc = doc;
       this.writeDraft(null);
       this.set(doc ? "saved" : "new");
       return this.doc;

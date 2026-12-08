@@ -9,10 +9,10 @@ let dir: string;
 let server: Server;
 let base: string;
 const home = () => join(dir, "home");
-const file = () => join(home(), "survey.json");
+const file = () => join(home(), "measurements.json");
 
 async function serve(): Promise<void> {
-  const handle = apiHandler({ measurements: file() });
+  const handle = apiHandler({ home: home() });
   server = createServer((req, res) => void handle(req, res, () => res.writeHead(404).end()));
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
@@ -32,11 +32,11 @@ const put = (headers: Record<string, string>, body = '{"units":"m"}\n') =>
   fetch(`${base}/api/measurements`, { method: "PUT", headers, body });
 
 describe("/api/measurements", () => {
-  it("serves the file with its content hash as ETag and its name", async () => {
+  it("serves the home's measurements.json with its content hash as ETag and the home's name", async () => {
     const res = await fetch(`${base}/api/measurements`);
     expect(res.status).toBe(200);
     expect(res.headers.get("etag")).toBe(etagOf('{"units":"m"}\n'));
-    expect(res.headers.get("x-floorplan-file")).toBe("survey.json");
+    expect(res.headers.get("x-floorplan-home")).toBe("home");
     expect(res.headers.get("x-floorplan-id")).toMatch(/^[0-9a-f]{16}$/);
     expect(await res.json()).toEqual({ units: "m" });
   });
@@ -48,7 +48,7 @@ describe("/api/measurements", () => {
     expect(res.status).toBe(200);
     expect(res.headers.get("etag")).toBe(etagOf(body));
     expect(readFileSync(file(), "utf8")).toBe(body);
-    expect(readdirSync(home())).toEqual(["survey.json"]);
+    expect(readdirSync(home())).toEqual(["measurements.json"]);
   });
 
   it("refuses with 409 when the file changed since it was read", async () => {
@@ -66,17 +66,25 @@ describe("/api/measurements", () => {
   });
 });
 
-describe("a file that does not exist yet", () => {
+describe("a home without measurements.json", () => {
   beforeEach(async () => {
     await new Promise<void>((r) => server.close(() => r()));
     dir = mkdtempSync(join(tmpdir(), "floorplan-api-"));
+    mkdirSync(home());
     await serve();
   });
 
-  it("reads as 404, naming the file", async () => {
+  it("reads as 404, naming the home", async () => {
     const res = await fetch(`${base}/api/measurements`);
     expect(res.status).toBe(404);
-    expect(res.headers.get("x-floorplan-file")).toBe("survey.json");
+    expect(res.headers.get("x-floorplan-home")).toBe("home");
+  });
+
+  it("is created whole, without overwriting a file that appeared meanwhile", async () => {
+    writeFileSync(file(), '{"written":"elsewhere"}\n');
+    expect((await put({ "If-None-Match": "*" })).status).toBe(412);
+    expect(readFileSync(file(), "utf8")).toContain("elsewhere");
+    expect(readdirSync(home())).toEqual(["measurements.json"]);
   });
 
   it("is created by If-None-Match: *, once", async () => {
@@ -90,21 +98,21 @@ describe("a file that does not exist yet", () => {
 });
 
 describe("files", () => {
-  it("stores an upload beside the measurements file under a free name and serves it back", async () => {
+  it("stores an upload in references/ under a free name and serves it back", async () => {
     const png = new Uint8Array([137, 80, 78, 71]);
     const a = await (await fetch(`${base}/api/files?name=my plan.png`, { method: "PUT", body: png })).json();
     const b = await (await fetch(`${base}/api/files?name=my plan.png`, { method: "PUT", body: png })).json();
-    expect(a).toEqual({ path: "my_plan.png" });
-    expect(b).toEqual({ path: "my_plan_2.png" });
-    expect(readdirSync(home()).sort()).toEqual(["my_plan.png", "my_plan_2.png", "survey.json"]);
-    const res = await fetch(`${base}/files/my_plan.png`);
+    expect(a).toEqual({ path: "references/my_plan.png" });
+    expect(b).toEqual({ path: "references/my_plan_2.png" });
+    expect(readdirSync(join(home(), "references")).sort()).toEqual(["my_plan.png", "my_plan_2.png"]);
+    const res = await fetch(`${base}/files/references/my_plan.png`);
     expect(res.headers.get("content-type")).toBe("image/png");
     expect(new Uint8Array(await res.arrayBuffer())).toEqual(png);
   });
 
-  it("serves nothing outside the measurements file's directory, and only known types", async () => {
+  it("serves nothing outside the home directory, and only known types", async () => {
     expect((await fetch(`${base}/files/..%2Fsecret.png`)).status).toBe(404);
-    expect((await fetch(`${base}/files/survey.json.sh`)).status).toBe(404);
+    expect((await fetch(`${base}/files/measurements.json.sh`)).status).toBe(404);
     expect((await fetch(`${base}/api/files?name=x.sh`, { method: "PUT", body: "x" })).status).toBe(400);
   });
 });

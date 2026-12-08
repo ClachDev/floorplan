@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import { commands, type Measurements } from "@floorplan/editor";
 import { MeasurementsStore } from "../src/store.js";
 
-const doc = (n: number) => ({ units: "m", settings: { complete_sigma: n } }) as unknown as Measurements;
+/** A schema-valid document, told apart by `n`. */
+const doc = (n: number): Measurements => ({ ...commands.newHome(), name: `home ${n}` });
 
 /** An in-memory server: one file and its ETag, with If-Match checked on PUT. With no initial
  * document the file does not exist until a PUT with If-None-Match: * creates it. */
@@ -24,8 +25,8 @@ function server(initial: Measurements | null, id = "a") {
       version++;
       return new Response(JSON.stringify({ etag: `"v${version}"` }), { status: 200, headers: { ETag: `"v${version}"` } });
     }
-    if (body === null) return new Response('{"error":"missing"}', { status: 404, headers: { "X-Floorplan-File": "home.json", "X-Floorplan-Id": id } });
-    return new Response(body, { status: 200, headers: { ETag: `"v${version}"`, "X-Floorplan-File": "home.json", "X-Floorplan-Id": id } });
+    if (body === null) return new Response('{"error":"missing"}', { status: 404, headers: { "X-Floorplan-Home": "home", "X-Floorplan-Id": id } });
+    return new Response(body, { status: 200, headers: { ETag: `"v${version}"`, "X-Floorplan-Home": "home", "X-Floorplan-Id": id } });
   };
   return {
     fetch: f as typeof fetch,
@@ -51,7 +52,18 @@ const opts = (s: ReturnType<typeof server>, storage = memoryStorage()) => ({ fet
 const settle = () => new Promise((r) => setTimeout(r, 30));
 
 describe("saving", () => {
-  it("keeps unsaved edits apart per file", async () => {
+  it("does not send a document that breaks the schema", async () => {
+    const s = server(doc(1));
+    const store = new MeasurementsStore(opts(s));
+    await store.load();
+    store.change({ ...doc(2), origin: "Not An Id" });
+    await settle();
+    expect(s.puts).toHaveLength(0);
+    expect(store.state).toBe("error");
+    expect(store.message).toMatch(/schema/);
+  });
+
+  it("keeps unsaved edits apart per home", async () => {
     const storage = memoryStorage();
     const a = server(null, "a");
     a.setDown(false);
@@ -62,18 +74,18 @@ describe("saving", () => {
     await settle();
     expect(first.state).toBe("offline");
     const other = new MeasurementsStore(opts(server(null, "b"), storage));
-    expect(await other.load()).toEqual(commands.newSurvey());
+    expect(await other.load()).toBeNull();
     expect(other.state).toBe("new");
     a.setDown(false);
     const again = new MeasurementsStore({ ...opts(a, storage), retry: 60_000 });
     expect(await again.load()).toEqual(doc(7));
   });
 
-  it("loads a missing file as a new survey and creates it on the first edit", async () => {
+  it("loads a home without measurements.json as blank and creates the file on the first edit", async () => {
     const s = server(null);
     const store = new MeasurementsStore(opts(s));
-    expect(await store.load()).toEqual(commands.newSurvey());
-    expect([store.state, store.file, store.etag]).toEqual(["new", "home.json", null]);
+    expect(await store.load()).toBeNull();
+    expect([store.state, store.home, store.etag]).toEqual(["new", "home", null]);
     await store.save();
     expect(s.puts).toHaveLength(0);
     store.change(doc(2));

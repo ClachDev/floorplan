@@ -1,25 +1,46 @@
-// Dev-server API: reads and writes one measurements file, and serves and stores the files its
-// references name. Reference paths are relative to the measurements file's directory.
+// Dev-server API for one home directory: reads and writes its measurements.json, stores images
+// in its references/, and serves files from it. Image paths are relative to the home directory.
 
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { link, mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
 import type { Plugin } from "vite";
 
 export interface ApiOptions {
-  /** The measurements file. It need not exist yet: the first save creates it. */
-  measurements: string;
+  /** The home directory. It need not hold a measurements.json yet: the first save creates it. */
+  home: string;
 }
+
+export const MEASUREMENTS = "measurements.json";
+export const REFERENCES = "references";
 
 export const etagOf = (body: Buffer | string): string => `"${createHash("sha256").update(body).digest("hex")}"`;
 
+const tmpBeside = (path: string) => join(dirname(path), `.${basename(path)}.${process.pid}.${Date.now()}.tmp`);
+
 /** Writes `body` to a temporary file beside `path`, then renames it over `path`. */
 export async function writeAtomic(path: string, body: Buffer | string): Promise<void> {
-  const tmp = join(dirname(path), `.${basename(path)}.${process.pid}.${Date.now()}.tmp`);
+  const tmp = tmpBeside(path);
   await writeFile(tmp, body);
   await rename(tmp, path);
+}
+
+/** Writes `body` to `path` whole or not at all, and only if `path` does not exist: the temporary
+ * file is linked to `path`, which fails when something is already there. */
+export async function createAtomic(path: string, body: Buffer | string): Promise<boolean> {
+  const tmp = tmpBeside(path);
+  await writeFile(tmp, body);
+  try {
+    await link(tmp, path);
+    return true;
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "EEXIST") return false;
+    throw e;
+  } finally {
+    await unlink(tmp).catch(() => undefined);
+  }
 }
 
 const TYPES: Record<string, string> = {
@@ -29,9 +50,12 @@ const TYPES: Record<string, string> = {
   ".gif": "image/gif",
   ".webp": "image/webp",
   ".svg": "image/svg+xml",
+  ".pgm": "image/x-portable-graymap",
   ".yaml": "text/yaml",
   ".json": "application/json",
 };
+
+const IMAGES = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg"]);
 
 function send(res: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}): void {
   const text = typeof body === "string" ? body : JSON.stringify(body);
@@ -59,12 +83,12 @@ function inside(dir: string, rel: string): string | null {
 export type Handler = (req: IncomingMessage, res: ServerResponse, next: () => void) => Promise<void>;
 
 export function apiHandler(opts: ApiOptions): Handler {
-  const file = resolve(opts.measurements);
-  const dir = dirname(file);
-  const name = basename(file);
-  // Names the file to the page without disclosing its path; the page keys unsaved edits by it.
-  const id = createHash("sha256").update(file).digest("hex").slice(0, 16);
-  const who = { "X-Floorplan-File": name, "X-Floorplan-Id": id };
+  const dir = resolve(opts.home);
+  const file = join(dir, MEASUREMENTS);
+  const name = basename(dir);
+  // Names the home to the page without disclosing its path; the page keys unsaved edits by it.
+  const id = createHash("sha256").update(dir).digest("hex").slice(0, 16);
+  const who = { "X-Floorplan-Home": name, "X-Floorplan-Id": id };
   return async (req, res, next) => {
     const url = new URL(req.url ?? "/", "http://localhost");
     try {
@@ -72,16 +96,16 @@ export function apiHandler(opts: ApiOptions): Handler {
         const current = existsSync(file) ? await readFile(file) : null;
         const etag = current && etagOf(current);
         if (req.method === "GET") {
-          if (!current) return send(res, 404, { error: `${name} does not exist yet`, file: name }, who);
+          if (!current) return send(res, 404, { error: `${name} has no ${MEASUREMENTS} yet`, home: name }, who);
           return send(res, 200, current.toString("utf8"), { ETag: etag!, ...who });
         }
         if (req.method === "PUT") {
           const ifMatch = req.headers["if-match"];
           const create = req.headers["if-none-match"] === "*";
           if (!ifMatch && !create) return send(res, 428, { error: "If-Match, or If-None-Match: * to create the file, is required" });
-          if (create && current) return send(res, 412, { error: `${name} already exists`, etag }, { ETag: etag! });
-          if (!create && !current) return send(res, 409, { error: `${name} no longer exists`, etag: null });
-          if (!create && ifMatch !== "*" && ifMatch !== etag) return send(res, 409, { error: `${name} changed since it was read`, etag }, { ETag: etag! });
+          if (create && current) return send(res, 412, { error: `${MEASUREMENTS} already exists`, etag }, { ETag: etag! });
+          if (!create && !current) return send(res, 409, { error: `${MEASUREMENTS} no longer exists`, etag: null });
+          if (!create && ifMatch !== "*" && ifMatch !== etag) return send(res, 409, { error: `${MEASUREMENTS} changed since it was read`, etag }, { ETag: etag! });
           const body = await readBody(req);
           try {
             JSON.parse(body.toString("utf8"));
@@ -89,7 +113,9 @@ export function apiHandler(opts: ApiOptions): Handler {
             return send(res, 400, { error: `not JSON: ${(e as Error).message}` });
           }
           await mkdir(dir, { recursive: true });
-          await writeAtomic(file, body);
+          if (create) {
+            if (!(await createAtomic(file, body))) return send(res, 412, { error: `${MEASUREMENTS} already exists` });
+          } else await writeAtomic(file, body);
           const next = etagOf(body);
           return send(res, create ? 201 : 200, { etag: next }, { ETag: next });
         }
@@ -97,14 +123,16 @@ export function apiHandler(opts: ApiOptions): Handler {
       }
       if (url.pathname === "/api/files" && req.method === "PUT") {
         const upload = basename(url.searchParams.get("name") ?? "").replace(/[^A-Za-z0-9._-]/g, "_");
-        if (!upload || !TYPES[extname(upload).toLowerCase()]) return send(res, 400, { error: "name a file with an image extension" });
-        await mkdir(dir, { recursive: true });
+        if (!upload || !IMAGES.has(extname(upload).toLowerCase())) return send(res, 400, { error: "name a file with an image extension" });
+        const refs = join(dir, REFERENCES);
+        await mkdir(refs, { recursive: true });
+        const body = await readBody(req);
         const ext = extname(upload);
         const stem = upload.slice(0, -ext.length);
-        let to = join(dir, upload);
-        for (let i = 2; existsSync(to); i++) to = join(dir, `${stem}_${i}${ext}`);
-        await writeAtomic(to, await readBody(req));
-        return send(res, 201, { path: relative(dir, to).split(sep).join("/") });
+        for (let i = 1; ; i++) {
+          const to = join(refs, i === 1 ? upload : `${stem}_${i}${ext}`);
+          if (await createAtomic(to, body)) return send(res, 201, { path: relative(dir, to).split(sep).join("/") });
+        }
       }
       if (url.pathname.startsWith("/files/") && req.method === "GET") {
         const p = inside(dir, decodeURIComponent(url.pathname.slice("/files/".length)));
@@ -121,9 +149,9 @@ export function apiHandler(opts: ApiOptions): Handler {
   };
 }
 
-export function measurementsApi(opts: ApiOptions): Plugin {
+export function homeApi(opts: ApiOptions): Plugin {
   return {
-    name: "floorplan-measurements-api",
+    name: "floorplan-home-api",
     configureServer(server) {
       const handle = apiHandler(opts);
       server.middlewares.use((req, res, next) => void handle(req, res, next));

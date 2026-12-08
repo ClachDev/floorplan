@@ -4,13 +4,13 @@ import { MeasurementsStore } from "./store.js";
 
 const editor = document.querySelector("floorplan-editor") as FloorplanEditor;
 const status = document.querySelector("#save") as HTMLElement;
-const fileName = document.querySelector("#file") as HTMLElement;
+const homeName = document.querySelector("#home") as HTMLElement;
 const actions = document.querySelector("#conflict") as HTMLElement;
 const store = new MeasurementsStore();
 
 const LABELS: Record<string, string> = {
   loading: "loading…",
-  new: "new file",
+  new: "new home",
   saved: "saved",
   pending: "unsaved",
   saving: "saving…",
@@ -20,7 +20,7 @@ const LABELS: Record<string, string> = {
 };
 
 store.addEventListener("state", () => {
-  fileName.textContent = store.file;
+  homeName.textContent = store.home;
   status.textContent = store.message ? `${LABELS[store.state]}: ${store.message}` : LABELS[store.state];
   status.dataset.state = store.state;
   actions.hidden = store.state !== "conflict";
@@ -51,6 +51,6 @@ window.addEventListener("beforeunload", (e) => {
 try {
   editor.measurements = await store.load();
 } catch (e) {
-  status.textContent = `cannot load ${store.file || "the measurements file"}: ${(e as Error).message}`;
+  status.textContent = `cannot load ${store.home || "the home"}: ${(e as Error).message}`;
   status.dataset.state = "error";
 }
