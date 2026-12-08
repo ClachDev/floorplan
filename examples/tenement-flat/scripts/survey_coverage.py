@@ -1,5 +1,7 @@
 """Check that every value of the phone survey (survey.json, centimetres) is in measurements.json
-(metres) or in its `unresolved` section, and print where each one went.
+(metres), and print where each one went. Values carry their survey key in a note: "survey
+living.wall" on a dimension, "survey living.w1" on an opening, "survey <key> reads <value>" for an
+answer with no field of its own.
 
     python3 examples/tenement-flat/scripts/survey_coverage.py <survey.json> [examples/tenement-flat/measurements.json]
 
@@ -31,28 +33,38 @@ def noted(obj, path=""):
             yield from noted(v, f"{path}[{i}]")
 
 
+def openings(m):
+    """Each opening that names a survey window in its note, by that survey id."""
+    out = {}
+    for f in m["floors"].values():
+        for o in f.get("openings", {}).values():
+            w = re.search(r"\bsurvey (\w+\.w\d+)\b", o.get("note", ""))
+            if w:
+                out[w[1]] = o
+    return out
+
+
 def locate(key, raw, m):
-    openings = {o["id"]: o for o in m["openings"]}
+    survey = openings(m)
     if key == "savedAt":
         return "sources.tape.date" if m["sources"]["tape"].get("date") == raw else None
-    if key in m.get("unresolved", {}):
-        return "unresolved" if m["unresolved"][key] == raw else None
     if key.startswith("windows."):
         room = key.split(".", 1)[1]
-        ids = [i for i in openings if re.fullmatch(rf"{room}\.w\d+", i)]
+        ids = [i for i in survey if i.startswith(room + ".")]
         return f"openings {', '.join(ids)}" if len(ids) == raw else None
     w = re.fullmatch(r"(\w+\.w\d+)\.(width|height|sill)", key)
     if w:
-        o = openings.get(w[1])
-        v = (o or {}).get(w[2], {}).get("value")
-        return f"openings[{w[1]}].{w[2]}" if v is not None and abs(v - raw / 100) < 1e-9 else None
-    k = re.fullmatch(r"(\w+\.w\d+)\.kind", key)
-    if k:
-        o = openings.get(k[1])
-        return f"openings[{k[1]}].note" if o and f"'{raw}'" in o.get("note", "") else None
+        v = survey.get(w[1], {}).get(w[2], {}).get("value")
+        return f"opening {w[1]}.{w[2]}" if v is not None and abs(v - raw / 100) < 1e-9 else None
     for path, obj in noted(m):
-        if re.search(rf"\bsurvey {re.escape(key)}\b", obj["note"]):
-            v = obj.get("value", obj.get("prior"))
+        note = obj["note"]
+        if re.search(rf"\bsurvey {re.escape(key)} reads {re.escape(repr(raw))}", note):
+            return path
+        k = re.fullmatch(r"(\w+\.w\d+)\.kind", key)
+        if k and re.search(rf"\bsurvey {re.escape(k[1])}\b", note) and f"'{raw}'" in note:
+            return path
+        if re.search(rf"\bsurvey {re.escape(key)}\b", note):
+            v = obj.get("value")
             if isinstance(raw, (int, float)) and v is not None and abs(v - raw / 100) < 1e-9:
                 return path
     return None

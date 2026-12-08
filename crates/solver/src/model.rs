@@ -198,7 +198,7 @@ pub struct Floor {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub floor_id: Option<String>,
     pub elevation: f64,
-    /// The parameter holding the floor-to-ceiling height.
+    /// The parameter holding the storey's clear height.
     pub height: String,
     pub nodes: IndexMap<String, Node>,
     pub walls: IndexMap<String, Wall>,
@@ -416,7 +416,7 @@ pub enum Constraint {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         note: Option<String>,
     },
-    /// The second wall's nodes lie on the first wall's centreline.
+    /// The other wall's nodes lie on the first wall's centreline.
     Collinear {
         walls: [String; 2],
         source: String,
@@ -425,7 +425,7 @@ pub enum Constraint {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         note: Option<String>,
     },
-    /// The second face lies in the first face's plane.
+    /// The other face lies in the first face's plane.
     Flush {
         faces: [FaceRef; 2],
         source: String,

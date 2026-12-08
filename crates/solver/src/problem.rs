@@ -190,7 +190,7 @@ pub(crate) enum Target {
 pub(crate) enum Kind {
     /// `x[col] - value`
     Fix { col: usize, value: f64 },
-    /// The change along `axis` from a wall's first node to its second.
+    /// The change along `axis` from a wall's first node to its other node.
     Level { wall: usize, axis: usize },
     /// `d.x sin t - d.y cos t` for the wall's `d`, with `t = theta + plus`.
     Angle { wall: usize, theta: Val, plus: f64 },
