@@ -41,6 +41,7 @@ pub struct Fit {
 pub(crate) fn origin_label(m: &Measurements, o: &ResidualOrigin) -> String {
     match o {
         ResidualOrigin::Sketch(n) => format!("sketch {n}"),
+        ResidualOrigin::Pin(n) => format!("pin {n}"),
         ResidualOrigin::Parameter(p) => format!("parameter {p}"),
         ResidualOrigin::Constraint(i) => {
             let c = &m.constraints[*i];
@@ -64,11 +65,12 @@ pub(crate) fn origin_label(m: &Measurements, o: &ResidualOrigin) -> String {
     }
 }
 
-/// Every piece of evidence by its root mean square residual, worst first. The sketch is left out.
+/// Every piece of evidence by its root mean square residual, worst first. The sketch and pins
+/// are left out: they hold the solve in place and are not evidence.
 pub(crate) fn strain(m: &Measurements, sol: &Solution) -> Vec<Strained> {
     let mut by_origin: IndexMap<String, (f64, usize)> = IndexMap::new();
     for (o, r) in sol.residual_origins() {
-        if matches!(o, ResidualOrigin::Sketch(_)) {
+        if matches!(o, ResidualOrigin::Sketch(_) | ResidualOrigin::Pin(_)) {
             continue;
         }
         let e = by_origin.entry(origin_label(m, o)).or_insert((0.0, 0));
