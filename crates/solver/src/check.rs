@@ -207,7 +207,14 @@ fn sparse_dot(g: &[(usize, f64)], u: &DVector<f64>) -> f64 {
 
 pub fn check(m: &Measurements) -> Result<CheckReport, Error> {
     let full = solve(m)?;
-    let sol = solve_from(m, &SolveOptions { plan_image: false }, &full)?;
+    let sol = solve_from(
+        m,
+        &SolveOptions {
+            plan_image: false,
+            ..SolveOptions::default()
+        },
+        &full,
+    )?;
     Ok(report(m, &sol, &full))
 }
 

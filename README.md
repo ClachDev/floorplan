@@ -20,6 +20,8 @@ The repository holds no home's data. Each home is a directory with its own `meas
 | `crates/cli` | the `floorplan` binary |
 | `crates/solver-wasm`, `packages/solver-wasm` | WebAssembly bindings `solve` and `check`, and their pnpm package |
 | `render.py` | draws `plan.html` from a home's `measurements.json` and `plan.json`; needs numpy |
+| `packages/editor` | `<floorplan-editor>`, a Lit web component that edits `measurements.json` and solves it live |
+| `app` | the survey editor page and its dev server |
 
 ## `measurements.json`
 
@@ -61,10 +63,55 @@ python3 render.py home/measurements.json          # draws home/plan.html from ho
   suggests corner-to-corner readings greedily. It lists constraints sourced only from a plan image
   or the sketch, the `candidates`, and closed wall loops no room names.
 
+## Survey editor
+
+```
+pnpm install
+pnpm build                       # the wasm solver, then type checks and the page
+pnpm dev <home directory> [--host]
+```
+
+`pnpm dev` edits the home directory's `measurements.json` and stores images in its `references/`.
+A relative path is taken from the repository root. A directory without `measurements.json` opens
+blank; the first rectangle or wall creates the home, with its origin at the first node and assumed
+thickness and height parameters. Saves are atomic, the first save never overwrites a file, and each
+is validated against `measurements.schema.json` first. Unsaved edits stay in the browser, per home,
+until a save succeeds.
+
+![The editor on the tenement flat](docs/screenshots/editor-1440x900.png)
+
+- Draw: Wall draws node to node; Rectangle draws four walls. A wall that ends on another splits it
+  and holds the halves collinear. Snaps go node, midpoint, intersection, perpendicular, on a wall,
+  angle, occupancy-map segment, grid. With Sketch constraints on, a snap that has a constraint kind
+  adds it with the `sketch` source; such glyphs are round and orange.
+- Drag a node to see the plan solve with it held at the pointer. On release a free node stays
+  where it was dropped and a constrained one springs back. Dragging creates no constraint.
+- Click inside a closed loop of walls to name it as a room, with its kind and HA area.
+- Select two corners, or a face from inside its room, and type the taped length in centimetres.
+  New readings go under the day's tape source.
+- Select walls or faces and apply H, V, ∠, ≡ (collinear) or ∥ (flush), as a constraint or a
+  candidate, under the chosen source. A duplicate is refused.
+- Door and Window place an opening on the clicked wall, from its nearer corner; each field is a
+  reading or a parameter.
+- Images adds a plan image or an occupancy map, scales it from two points, and takes picks and
+  segments.
+- Faces are black at or under `complete_sigma`, blue above, and red when a reading on them is off
+  by more than 3σ. Unmeasured sides show as `(length ±sigma)`.
+- Readings lists `check()`'s next readings. On a phone the page is that list and the plan: tap a
+  reading, read the tape, type the value.
+
+![The editor on a phone](docs/screenshots/editor-390x844.png)
+
+```
+pnpm test                        # editor and app unit tests, and the wasm smoke test
+pnpm e2e                         # Playwright on a copy of every example and on a blank home
+```
+
 ## WebAssembly
 
-`packages/solver-wasm` exports `solve(measurementsJson)` and `check(measurementsJson)`, both
-returning JSON text. Building needs `wasm-pack` and pnpm.
+`packages/solver-wasm` exports `solve(measurementsJson)`, `solvePinned(measurementsJson, pinsJson)`
+and `check(measurementsJson)`, each returning JSON text. A pin holds a node at a point, at a sigma,
+for one solve. Building needs `wasm-pack` and pnpm.
 
 ```
 pnpm install
@@ -88,7 +135,8 @@ cargo run --release --example bench -- examples/tenement-flat/measurements.json 
   constraints; the parser rejects what the schema cannot express.
 - `examples.rs`: every example matches the schema, fits, writes the plan's keys and checks.
 - `check.rs`: classification, suggestions, plan-image picks off, candidates and unnamed loops.
-- `no_names.rs`: no source file under `crates/` or `render.py` names an id from any example.
+- `no_names.rs`: no source file under `crates/`, `render.py`, `packages/editor/src` or `app`
+  names an id from any example.
 
 ## Licence
 

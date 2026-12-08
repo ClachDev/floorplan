@@ -231,6 +231,8 @@ pub(crate) enum Kind {
 #[derive(Clone, Debug, PartialEq)]
 pub enum ResidualOrigin {
     Sketch(String),
+    /// A node held at a point by [`SolveOptions::pins`].
+    Pin(String),
     Parameter(String),
     /// Index into `constraints`.
     Constraint(usize),
@@ -257,12 +259,27 @@ pub(crate) struct Residual {
 pub struct SolveOptions {
     /// Picks and segments of `plan_image` sources.
     pub plan_image: bool,
+    /// Nodes held at a point, each at its own sigma.
+    pub pins: Vec<Pin>,
 }
 
 impl Default for SolveOptions {
     fn default() -> Self {
-        SolveOptions { plan_image: true }
+        SolveOptions {
+            plan_image: true,
+            pins: Vec::new(),
+        }
     }
+}
+
+/// A node held at `at`, in metres, with sigma `sigma`. The survey editor holds a dragged node
+/// at the pointer this way.
+#[derive(Clone, Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Pin {
+    pub node: String,
+    pub at: [f64; 2],
+    pub sigma: f64,
 }
 
 /// Row-compressed Jacobian.
@@ -380,6 +397,7 @@ impl Problem {
         p.add_parameters(m);
         p.add_images(m);
         p.add_sketch(floor);
+        p.add_pins(m, &opt.pins)?;
         Ok(p)
     }
 
@@ -527,6 +545,36 @@ impl Problem {
                 }
             }
         }
+    }
+
+    fn add_pins(&mut self, m: &Measurements, pins: &[Pin]) -> Result<(), Error> {
+        for pin in pins {
+            let Some(v) = self.geo.nodes.get(&pin.node).copied() else {
+                return Err(Error::Model(format!("pin: unknown node {}", pin.node)));
+            };
+            if pin.node == m.origin {
+                return Err(Error::Model(format!(
+                    "pin: node {} is the origin, held at (0, 0)",
+                    pin.node
+                )));
+            }
+            if pin.sigma.is_nan() || pin.sigma <= 0.0 || !pin.at.iter().all(|c| c.is_finite()) {
+                return Err(Error::Model(format!(
+                    "pin {}: needs a finite point and a positive sigma",
+                    pin.node
+                )));
+            }
+            for axis in 0..2 {
+                if let Val::Var(col) = v[axis] {
+                    let kind = Kind::Fix {
+                        col,
+                        value: pin.at[axis],
+                    };
+                    self.push(kind, pin.sigma, ResidualOrigin::Pin(pin.node.clone()));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Whitened residuals, and their Jacobian when `jac` is given.
