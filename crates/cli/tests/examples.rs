@@ -55,7 +55,7 @@ fn every_example_solves_checks_and_renders() {
         let json: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&plan).unwrap()).unwrap();
         assert!(
-            json["floors"].as_array().is_some_and(|f| !f.is_empty()),
+            json["floors"].as_object().is_some_and(|f| !f.is_empty()),
             "{name}"
         );
 

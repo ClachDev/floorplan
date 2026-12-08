@@ -1,0 +1,373 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/ClachDev/floorplan/measurements.schema.json",
+  "title": "measurements.json",
+  "description": "A home's shell as surveyed: nodes, walls, rooms and openings, and every reading taken of them. Lengths are in metres; angles are in degrees, in keys ending _deg and in parameters with unit deg. The frame is right-handed: x to the right of the plan, y up it. Rules this schema cannot express (references resolve, a room's consecutive nodes are joined by a wall, one direction constraint per wall, one constraint of a kind per pair, ids unique per kind across floors, one floor) are checked by the solver.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["name", "origin", "settings", "sources", "floors"],
+  "properties": {
+    "name": {"type": "string", "description": "The home's name."},
+    "origin": {"$ref": "#/$defs/id", "description": "The node held at plan (0, 0). Its at is [0, 0]."},
+    "settings": {"$ref": "#/$defs/settings"},
+    "sources": {
+      "description": "Where values come from, by id.",
+      "type": "object",
+      "propertyNames": {"$ref": "#/$defs/id"},
+      "additionalProperties": {"$ref": "#/$defs/source"}
+    },
+    "parameters": {
+      "description": "Named values the solver estimates: wall thicknesses, angles, floor heights, door heights.",
+      "type": "object",
+      "propertyNames": {"$ref": "#/$defs/id"},
+      "additionalProperties": {"$ref": "#/$defs/parameter"}
+    },
+    "floors": {
+      "description": "Storeys by id. The solver handles one.",
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": {"$ref": "#/$defs/id"},
+      "additionalProperties": {"$ref": "#/$defs/floor"}
+    },
+    "constraints": {
+      "description": "Relations the solver applies.",
+      "type": "array",
+      "uniqueItems": true,
+      "items": {"$ref": "#/$defs/constraint"}
+    },
+    "candidates": {
+      "description": "Constraints stored but not applied.",
+      "type": "array",
+      "uniqueItems": true,
+      "items": {"$ref": "#/$defs/constraint"}
+    },
+    "dimensions": {
+      "description": "Taped distances between two corners, by id.",
+      "type": "object",
+      "propertyNames": {"$ref": "#/$defs/id"},
+      "additionalProperties": {"$ref": "#/$defs/dimension"}
+    },
+    "note": {"$ref": "#/$defs/note"}
+  },
+  "$defs": {
+    "id": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"},
+    "note": {"type": "string"},
+    "length": {"type": "number"},
+    "sigma": {"type": "number", "exclusiveMinimum": 0},
+    "point": {
+      "description": "Plan [x, y] in metres, or image [column, row] in pixels with rows from the top.",
+      "type": "array",
+      "items": {"type": "number"},
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "settings": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["complete_sigma", "constraint_sigma"],
+      "properties": {
+        "complete_sigma": {"$ref": "#/$defs/sigma", "description": "Metres. A value is known when its sigma is within this."},
+        "constraint_sigma": {"$ref": "#/$defs/sigma", "description": "Metres. The sigma of a constraint that states none."}
+      }
+    },
+    "source_kind": {"enum": ["tape", "site", "assumed", "sketch", "plan_image", "occupancy_map"]},
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind"],
+      "properties": {
+        "kind": {"$ref": "#/$defs/source_kind"},
+        "date": {"type": "string", "description": "ISO 8601."},
+        "sigma": {"$ref": "#/$defs/sigma", "description": "The sigma of a reading from this source that states none."},
+        "image": {"type": "string", "description": "The image file in references/."},
+        "transform": {"$ref": "#/$defs/transform"},
+        "picks": {"type": "array", "items": {"$ref": "#/$defs/pick"}},
+        "segments": {"type": "array", "items": {"$ref": "#/$defs/segment"}},
+        "note": {"$ref": "#/$defs/note"}
+      },
+      "if": {"properties": {"kind": {"enum": ["plan_image", "occupancy_map"]}}},
+      "then": {"required": ["image", "transform", "sigma"]},
+      "else": {
+        "properties": {"image": false, "transform": false, "picks": false, "segments": false}
+      }
+    },
+    "transform": {
+      "description": "Pixel [column, row] to plan: offset + scale · R(rotation_deg) · (column, −row).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rotation_deg", "scale", "offset"],
+      "properties": {
+        "rotation_deg": {"type": "number"},
+        "scale": {"type": "number", "exclusiveMinimum": 0, "description": "Metres per pixel."},
+        "offset": {"$ref": "#/$defs/point"}
+      }
+    },
+    "pick": {
+      "description": "A corner, or a node when room is absent, at a pixel.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["at", "px"],
+      "properties": {
+        "at": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["node"],
+          "properties": {"room": {"$ref": "#/$defs/id"}, "node": {"$ref": "#/$defs/id"}}
+        },
+        "px": {"$ref": "#/$defs/point"},
+        "note": {"$ref": "#/$defs/note"}
+      }
+    },
+    "segment": {
+      "description": "A stretch of a wall face between two pixels.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["face", "a", "b"],
+      "properties": {
+        "face": {"$ref": "#/$defs/face"},
+        "a": {"$ref": "#/$defs/point"},
+        "b": {"$ref": "#/$defs/point"},
+        "note": {"$ref": "#/$defs/note"}
+      }
+    },
+    "reading": {
+      "description": "A value as read. sigma defaults to its source's.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["value", "source"],
+      "properties": {
+        "value": {"type": "number"},
+        "sigma": {"$ref": "#/$defs/sigma"},
+        "source": {"$ref": "#/$defs/id"},
+        "note": {"$ref": "#/$defs/note"}
+      }
+    },
+    "parameter": {
+      "description": "A reading, or none; initial starts one without a reading; unit deg marks an angle.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "value": {"type": "number"},
+        "sigma": {"$ref": "#/$defs/sigma"},
+        "source": {"$ref": "#/$defs/id"},
+        "initial": {"type": "number"},
+        "unit": {"enum": ["m", "deg"]},
+        "note": {"$ref": "#/$defs/note"}
+      },
+      "dependentRequired": {"value": ["source"], "source": ["value"], "sigma": ["value"]}
+    },
+    "floor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "elevation", "height", "nodes", "walls", "rooms"],
+      "properties": {
+        "name": {"type": "string"},
+        "floor_id": {"type": "string", "description": "The Home Assistant floor id."},
+        "elevation": {"$ref": "#/$defs/length", "description": "Metres above the building datum."},
+        "height": {"$ref": "#/$defs/id", "description": "The parameter holding the floor-to-ceiling height."},
+        "nodes": {
+          "type": "object",
+          "propertyNames": {"$ref": "#/$defs/id"},
+          "additionalProperties": {"$ref": "#/$defs/node"}
+        },
+        "walls": {
+          "type": "object",
+          "propertyNames": {"$ref": "#/$defs/id"},
+          "additionalProperties": {"$ref": "#/$defs/wall"}
+        },
+        "rooms": {
+          "type": "object",
+          "propertyNames": {"$ref": "#/$defs/id"},
+          "additionalProperties": {"$ref": "#/$defs/room"}
+        },
+        "openings": {
+          "type": "object",
+          "propertyNames": {"$ref": "#/$defs/id"},
+          "additionalProperties": {"$ref": "#/$defs/opening"}
+        },
+        "note": {"$ref": "#/$defs/note"}
+      }
+    },
+    "node": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["at"],
+      "properties": {
+        "at": {"$ref": "#/$defs/point", "description": "The sketch position. The solver starts from it."},
+        "note": {"$ref": "#/$defs/note"}
+      }
+    },
+    "wall": {
+      "description": "A straight run between two nodes on its centreline, with one thickness.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["nodes"],
+      "properties": {
+        "nodes": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/id"},
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "thickness": {"$ref": "#/$defs/id", "description": "A parameter."},
+        "kind": {"const": "virtual", "description": "A boundary with no wall and no thickness."},
+        "beyond": {
+          "enum": ["outside", "ground", "neighbour", "unheated"],
+          "description": "What lies on a side that borders no room."
+        },
+        "note": {"$ref": "#/$defs/note"}
+      },
+      "if": {"required": ["kind"]},
+      "then": {"properties": {"thickness": false}},
+      "else": {"required": ["thickness"]}
+    },
+    "room": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "kind", "nodes"],
+      "properties": {
+        "name": {"type": "string"},
+        "kind": {"enum": ["indoor", "outdoor"]},
+        "area_id": {"type": "string", "description": "The Home Assistant area id."},
+        "nodes": {
+          "description": "The nodes around the room in order, in either direction.",
+          "type": "array",
+          "items": {"$ref": "#/$defs/id"},
+          "minItems": 3,
+          "uniqueItems": true
+        },
+        "note": {"$ref": "#/$defs/note"}
+      }
+    },
+    "corner": {
+      "description": "A room's corner at a node.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["room", "node"],
+      "properties": {"room": {"$ref": "#/$defs/id"}, "node": {"$ref": "#/$defs/id"}}
+    },
+    "face": {
+      "description": "A wall's face on the side of a room.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["room", "wall"],
+      "properties": {"room": {"$ref": "#/$defs/id"}, "wall": {"$ref": "#/$defs/id"}}
+    },
+    "field": {
+      "description": "An opening's value: a reading, or a parameter.",
+      "oneOf": [
+        {"$ref": "#/$defs/reading"},
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["parameter"],
+          "properties": {"parameter": {"$ref": "#/$defs/id"}, "note": {"$ref": "#/$defs/note"}}
+        }
+      ]
+    },
+    "opening": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["wall", "kind", "from"],
+      "properties": {
+        "wall": {"$ref": "#/$defs/id"},
+        "kind": {"enum": ["window", "door", "panel", "open"]},
+        "from": {"$ref": "#/$defs/corner", "description": "The corner offset is measured from."},
+        "offset": {"$ref": "#/$defs/field"},
+        "width": {"$ref": "#/$defs/field"},
+        "height": {"$ref": "#/$defs/field"},
+        "sill": {"$ref": "#/$defs/field"},
+        "leaves": {"enum": [1, 2]},
+        "motion": {"enum": ["hinged", "sliding"]},
+        "into": {"$ref": "#/$defs/id", "description": "The room a door swings into."},
+        "hinge": {"$ref": "#/$defs/id", "description": "The node at a door's hinge end."},
+        "note": {"$ref": "#/$defs/note"}
+      },
+      "if": {"properties": {"kind": {"const": "door"}}},
+      "then": true,
+      "else": {"properties": {"leaves": false, "motion": false, "into": false, "hinge": false}}
+    },
+    "constraint": {
+      "type": "object",
+      "required": ["kind", "source"],
+      "properties": {
+        "kind": {"enum": ["horizontal", "vertical", "angle", "collinear", "flush"]}
+      },
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "required": ["wall"],
+          "properties": {
+            "kind": {"enum": ["horizontal", "vertical"]},
+            "wall": {"$ref": "#/$defs/id"},
+            "source": {"$ref": "#/$defs/id"},
+            "sigma": {"$ref": "#/$defs/sigma"},
+            "note": {"$ref": "#/$defs/note"}
+          }
+        },
+        {
+          "additionalProperties": false,
+          "required": ["wall", "parameter"],
+          "properties": {
+            "kind": {"const": "angle"},
+            "wall": {"$ref": "#/$defs/id"},
+            "parameter": {"$ref": "#/$defs/id", "description": "An angle parameter, unit deg."},
+            "plus_deg": {"type": "number", "description": "Added to the parameter: the wall runs at the sum, anticlockwise from plan x."},
+            "source": {"$ref": "#/$defs/id"},
+            "sigma": {"$ref": "#/$defs/sigma"},
+            "note": {"$ref": "#/$defs/note"}
+          }
+        },
+        {
+          "additionalProperties": false,
+          "required": ["walls"],
+          "properties": {
+            "kind": {"const": "collinear"},
+            "walls": {
+              "description": "Two walls on one centreline.",
+              "type": "array",
+              "items": {"$ref": "#/$defs/id"},
+              "minItems": 2,
+              "maxItems": 2,
+              "uniqueItems": true
+            },
+            "source": {"$ref": "#/$defs/id"},
+            "sigma": {"$ref": "#/$defs/sigma"},
+            "note": {"$ref": "#/$defs/note"}
+          }
+        },
+        {
+          "additionalProperties": false,
+          "required": ["faces"],
+          "properties": {
+            "kind": {"const": "flush"},
+            "faces": {
+              "description": "Two wall faces in one plane.",
+              "type": "array",
+              "items": {"$ref": "#/$defs/face"},
+              "minItems": 2,
+              "maxItems": 2,
+              "uniqueItems": true
+            },
+            "source": {"$ref": "#/$defs/id"},
+            "sigma": {"$ref": "#/$defs/sigma"},
+            "note": {"$ref": "#/$defs/note"}
+          }
+        }
+      ]
+    },
+    "dimension": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["from", "to", "value", "source"],
+      "properties": {
+        "from": {"$ref": "#/$defs/corner"},
+        "to": {"$ref": "#/$defs/corner"},
+        "value": {"type": "number", "exclusiveMinimum": 0},
+        "sigma": {"$ref": "#/$defs/sigma"},
+        "source": {"$ref": "#/$defs/id"},
+        "note": {"$ref": "#/$defs/note"}
+      }
+    }
+  }
+}

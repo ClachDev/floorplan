@@ -1,3 +1,5 @@
+#![allow(dead_code)]
+
 use std::path::PathBuf;
 
 use floorplan_solver::Measurements;
@@ -25,4 +27,11 @@ pub fn examples() -> Vec<(String, Measurements)> {
     out.sort_by(|a, b| a.0.cmp(&b.0));
     assert!(out.len() >= 2, "expected at least two examples");
     out
+}
+
+/// The compiled `measurements.schema.json`.
+pub fn schema() -> jsonschema::Validator {
+    let text = std::fs::read_to_string(repo().join("measurements.schema.json")).unwrap();
+    let schema: serde_json::Value = serde_json::from_str(&text).unwrap();
+    jsonschema::draft202012::new(&schema).expect("measurements.schema.json compiles")
 }

@@ -1,139 +1,152 @@
-//! Types for `data/measurements.json`.
+//! Types for `measurements.json`, parsed strictly, and the rules `measurements.schema.json`
+//! cannot express.
+
+use std::collections::{HashMap, HashSet};
 
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-fn is_false(b: &bool) -> bool {
-    !*b
+use crate::Error;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Measurements {
+    pub name: String,
+    /// The node held at the plan origin.
+    pub origin: String,
+    pub settings: Settings,
+    pub sources: IndexMap<String, Source>,
+    #[serde(default)]
+    pub parameters: IndexMap<String, Parameter>,
+    pub floors: IndexMap<String, Floor>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub constraints: Vec<Constraint>,
+    /// Constraints stored but not applied.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub candidates: Vec<Constraint>,
+    #[serde(default)]
+    pub dimensions: IndexMap<String, Dimension>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Measurements {
-    pub units: Units,
-    pub settings: Settings,
-    /// Where readings come from, apart from the references. Every `source` in the file names an
-    /// entry here or a reference.
-    pub sources: IndexMap<String, Source>,
-    pub parameters: IndexMap<String, Parameter>,
-    /// Storeys of the building. The solve handles one floor.
-    pub floors: IndexMap<String, Floor>,
-    pub sketch: IndexMap<String, [f64; 2]>,
-    pub rooms: IndexMap<String, Room>,
-    pub faces: IndexMap<String, Face>,
-    #[serde(default)]
-    pub constraints: Vec<Constraint>,
-    #[serde(default)]
-    pub dimensions: Vec<Dimension>,
-    #[serde(default)]
-    pub openings: Vec<Opening>,
-    #[serde(default)]
-    pub references: IndexMap<String, Reference>,
-    #[serde(default)]
-    pub unresolved: IndexMap<String, Value>,
-}
-
-/// Length unit of every coordinate and reading. Only metres.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Units {
-    #[serde(rename = "m")]
-    M,
+#[serde(deny_unknown_fields)]
+pub struct Settings {
+    /// The sigma, in metres, within which a value counts as known.
+    pub complete_sigma: f64,
+    /// The sigma, in metres, of a constraint that states none.
+    pub constraint_sigma: f64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SourceKind {
-    /// Read off a tape or laser measure.
     Tape,
-    /// Observed on site without a reading, such as a wall that is plainly square.
     Site,
-    /// A typical value, not observed.
     Assumed,
-    /// No reading yet.
-    Unknown,
-    /// Taken from the sketch.
     Sketch,
+    PlanImage,
+    OccupancyMap,
 }
 
 impl SourceKind {
+    pub fn is_image(self) -> bool {
+        matches!(self, SourceKind::PlanImage | SourceKind::OccupancyMap)
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             SourceKind::Tape => "tape",
             SourceKind::Site => "site",
             SourceKind::Assumed => "assumed",
-            SourceKind::Unknown => "unknown",
             SourceKind::Sketch => "sketch",
+            SourceKind::PlanImage => "plan_image",
+            SourceKind::OccupancyMap => "occupancy_map",
         }
     }
+
+    pub const ALL: [SourceKind; 6] = [
+        SourceKind::Tape,
+        SourceKind::Site,
+        SourceKind::Assumed,
+        SourceKind::Sketch,
+        SourceKind::PlanImage,
+        SourceKind::OccupancyMap,
+    ];
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Source {
     pub kind: SourceKind,
-    /// When the readings were taken or saved, ISO 8601.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub date: Option<String>,
+    /// The sigma of a reading from this source that states none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sigma: Option<f64>,
+    /// An image source's file in `references/`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transform: Option<Transform>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub picks: Vec<Pick>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub segments: Vec<Segment>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
 }
 
-/// What a `source` id names: an entry in `sources`, or a reference.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Evidence {
-    Source(SourceKind),
-    PlanImage,
-    OccupancyMap,
+/// Pixel `[column, row]`, rows counted from the top, to plan:
+/// `offset + scale · R(rotation_deg) · (column, −row)`.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Transform {
+    pub rotation_deg: f64,
+    pub scale: f64,
+    pub offset: [f64; 2],
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Settings {
-    pub complete_sigma: f64,
-    #[serde(default)]
-    pub sigma: DefaultSigmas,
-}
-
-/// A storey: its floor level above the building datum and its height from floor to soffit.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Floor {
-    pub name: String,
-    /// Metres above the building datum.
-    pub elevation: f64,
-    /// Parameter holding the height from floor to soffit.
-    pub height: String,
-    /// The corner placed at this floor's plan origin.
-    pub origin: Origin,
-}
-
-/// The corner placed at the plan origin, held there at `sigma`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Origin {
-    pub corner: String,
-    #[serde(default = "Origin::default_sigma")]
-    pub sigma: f64,
-}
-
-impl Origin {
-    fn default_sigma() -> f64 {
-        0.001
+impl Transform {
+    pub fn apply(&self, px: [f64; 2]) -> [f64; 2] {
+        let (s, c) = self.rotation_deg.to_radians().sin_cos();
+        let (u, v) = (px[0], -px[1]);
+        [
+            self.offset[0] + self.scale * (c * u - s * v),
+            self.offset[1] + self.scale * (s * u + c * v),
+        ]
     }
 }
 
-/// Sigmas for `observed` constraints and for tape readings that state none.
+/// A corner, or a node when `room` is absent, at a pixel.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct DefaultSigmas {
-    pub direction: f64,
-    pub offset: f64,
-    pub tape: f64,
+#[serde(deny_unknown_fields)]
+pub struct Pick {
+    pub at: PickAt,
+    pub px: [f64; 2],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
-impl Default for DefaultSigmas {
-    fn default() -> Self {
-        DefaultSigmas {
-            direction: 0.002,
-            offset: 0.005,
-            tape: 0.01,
-        }
-    }
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PickAt {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room: Option<String>,
+    pub node: String,
+}
+
+/// A stretch of a wall face between two pixels.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Segment {
+    pub face: FaceRef,
+    pub a: [f64; 2],
+    pub b: [f64; 2],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -144,21 +157,21 @@ pub enum Unit {
     Deg,
 }
 
-/// A named value the solver estimates. `prior`, `sigma` and `initial` are in `unit`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// A value the solver estimates. With `value` it is a reading; `initial` starts a parameter that
+/// has none.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Parameter {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub unit: Option<Unit>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub prior: Option<f64>,
+    pub value: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sigma: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub initial: Option<f64>,
-    pub source: String,
-    /// Held at `prior` instead of estimated.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub fixed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<Unit>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
 }
@@ -178,143 +191,330 @@ impl Parameter {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Room {
+#[serde(deny_unknown_fields)]
+pub struct Floor {
     pub name: String,
-    pub floor: String,
-    pub kind: RoomKind,
-    pub area_id: Option<String>,
-    /// Clockwise on the plan, so that every face knows which side is inside.
-    pub corners: Vec<String>,
+    /// The Home Assistant floor id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub floor_id: Option<String>,
+    pub elevation: f64,
+    /// The parameter holding the storey's clear height.
+    pub height: String,
+    pub nodes: IndexMap<String, Node>,
+    pub walls: IndexMap<String, Wall>,
+    pub rooms: IndexMap<String, Room>,
+    #[serde(default)]
+    pub openings: IndexMap<String, Opening>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Node {
+    /// The sketch position.
+    pub at: [f64; 2],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WallKind {
+    /// A boundary with no wall and no thickness.
+    Virtual,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Beyond {
+    Outside,
+    Ground,
+    Neighbour,
+    Unheated,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Wall {
+    pub nodes: [String; 2],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thickness: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<WallKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub beyond: Option<Beyond>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+impl Wall {
+    pub fn is_virtual(&self) -> bool {
+        self.kind == Some(WallKind::Virtual)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RoomKind {
     Indoor,
-    /// An outdoor area such as a terrace or yard. Its faces are all open: each is an open edge, or lies on the
-    /// outer face of a wall that belongs to an indoor room.
     Outdoor,
 }
 
-/// What lies beyond a face.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Room {
+    pub name: String,
+    pub kind: RoomKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub area_id: Option<String>,
+    /// The nodes around the room in order, in either direction.
+    pub nodes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum FaceKind {
-    Exterior,
-    Party,
-    Stair,
-    Interior,
-    /// No wall: an open edge, such as a railing.
+pub enum OpeningKind {
+    Window,
+    Door,
+    Panel,
     Open,
 }
 
-/// An inner wall face of a room, from corner to corner. `thickness` names a parameter; `None` is
-/// an open side with no wall.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Motion {
+    Hinged,
+    Sliding,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Face {
-    pub from: String,
-    pub to: String,
-    pub room: String,
-    pub thickness: Option<String>,
-    pub kind: FaceKind,
+#[serde(deny_unknown_fields)]
+pub struct Opening {
+    pub wall: String,
+    pub kind: OpeningKind,
+    /// The corner `offset` is measured from.
+    pub from: Corner,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<Field>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<Field>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<Field>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sill: Option<Field>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leaves: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub motion: Option<Motion>,
+    /// The room a door swings into.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub into: Option<String>,
+    /// The node at a door's hinge end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hinge: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Basis {
-    /// Applied at the default sigma.
-    Observed,
-    /// Applied at the constraint's own sigma.
-    Assumed,
-    /// Stored, not applied.
-    Candidate,
+pub const OPENING_FIELDS: [&str; 4] = ["offset", "width", "height", "sill"];
+
+impl Opening {
+    pub fn field(&self, name: &str) -> Option<&Field> {
+        match name {
+            "offset" => self.offset.as_ref(),
+            "width" => self.width.as_ref(),
+            "height" => self.height.as_ref(),
+            "sill" => self.sill.as_ref(),
+            _ => None,
+        }
+    }
+
+    /// The fields that describe this kind of opening: a sill belongs to a window or a panel, or
+    /// to any opening that records one.
+    pub fn applies(&self, name: &str) -> bool {
+        name != "sill"
+            || matches!(self.kind, OpeningKind::Window | OpeningKind::Panel)
+            || self.sill.is_some()
+    }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Constraint {
-    #[serde(flatten)]
-    pub relation: Relation,
-    pub basis: Basis,
-    pub source: String,
+/// An opening's value: a reading, or `{"parameter": id}`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Field {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sigma: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parameter: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
 }
 
+/// A room's corner at a node.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Corner {
+    pub room: String,
+    pub node: String,
+}
+
+/// A wall's face on the side of a room.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FaceRef {
+    pub room: String,
+    pub wall: String,
+}
+
+impl std::fmt::Display for Corner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}@{}", self.room, self.node)
+    }
+}
+
+impl std::fmt::Display for FaceRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}.{}", self.room, self.wall)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum Relation {
-    /// A face, or the line through two corners, runs along plan x.
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Constraint {
     Horizontal {
+        wall: String,
+        source: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        face: Option<String>,
+        sigma: Option<f64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        points: Option<[String; 2]>,
+        note: Option<String>,
     },
-    /// A face, or the line through two corners, runs along plan y.
     Vertical {
+        wall: String,
+        source: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        face: Option<String>,
+        sigma: Option<f64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        points: Option<[String; 2]>,
+        note: Option<String>,
     },
-    /// A face runs at an angle parameter, written `name` or `name+90`.
-    Angle { face: String, param: String },
-    /// Both corners of the other face lie a thickness outside the first face.
-    ParallelOffset {
-        faces: [String; 2],
-        thickness: String,
+    /// The wall runs at the angle parameter plus `plus_deg`, anticlockwise from plan x.
+    Angle {
+        wall: String,
+        parameter: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        plus_deg: Option<f64>,
+        source: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sigma: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
     },
-    /// Both corners of the other face lie on the first face's line.
-    Collinear { faces: [String; 2] },
-    /// A corner lies on a face's line, or that line pushed outwards by the `offset` parameter
-    /// times `offset_scale` (0.5 puts it on the centreline of a wall `offset` thick).
-    PointOnFace {
-        point: String,
-        face: String,
+    /// The other wall's nodes lie on the first wall's centreline.
+    Collinear {
+        walls: [String; 2],
+        source: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        offset: Option<String>,
+        sigma: Option<f64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        offset_scale: Option<f64>,
+        note: Option<String>,
+    },
+    /// The other face lies in the first face's plane.
+    Flush {
+        faces: [FaceRef; 2],
+        source: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sigma: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
     },
 }
 
-impl Relation {
+impl Constraint {
     pub fn kind(&self) -> &'static str {
         match self {
-            Relation::Horizontal { .. } => "horizontal",
-            Relation::Vertical { .. } => "vertical",
-            Relation::Angle { .. } => "angle",
-            Relation::ParallelOffset { .. } => "parallel_offset",
-            Relation::Collinear { .. } => "collinear",
-            Relation::PointOnFace { .. } => "point_on_face",
+            Constraint::Horizontal { .. } => "horizontal",
+            Constraint::Vertical { .. } => "vertical",
+            Constraint::Angle { .. } => "angle",
+            Constraint::Collinear { .. } => "collinear",
+            Constraint::Flush { .. } => "flush",
         }
     }
 
-    /// Faces and corners the relation names, for reports.
+    pub fn source(&self) -> &str {
+        match self {
+            Constraint::Horizontal { source, .. }
+            | Constraint::Vertical { source, .. }
+            | Constraint::Angle { source, .. }
+            | Constraint::Collinear { source, .. }
+            | Constraint::Flush { source, .. } => source,
+        }
+    }
+
+    pub fn sigma(&self) -> Option<f64> {
+        match self {
+            Constraint::Horizontal { sigma, .. }
+            | Constraint::Vertical { sigma, .. }
+            | Constraint::Angle { sigma, .. }
+            | Constraint::Collinear { sigma, .. }
+            | Constraint::Flush { sigma, .. } => *sigma,
+        }
+    }
+
+    pub fn note(&self) -> Option<&str> {
+        match self {
+            Constraint::Horizontal { note, .. }
+            | Constraint::Vertical { note, .. }
+            | Constraint::Angle { note, .. }
+            | Constraint::Collinear { note, .. }
+            | Constraint::Flush { note, .. } => note.as_deref(),
+        }
+    }
+
+    /// The walls or faces it names, as text.
     pub fn subjects(&self) -> Vec<String> {
         match self {
-            Relation::Horizontal { face, points } | Relation::Vertical { face, points } => face
-                .iter()
-                .cloned()
-                .chain(points.iter().flat_map(|p| p.iter().cloned()))
-                .collect(),
-            Relation::Angle { face, .. } => vec![face.clone()],
-            Relation::ParallelOffset { faces, .. } | Relation::Collinear { faces } => {
-                faces.to_vec()
-            }
-            Relation::PointOnFace { point, face, .. } => vec![point.clone(), face.clone()],
+            Constraint::Horizontal { wall, .. }
+            | Constraint::Vertical { wall, .. }
+            | Constraint::Angle { wall, .. } => vec![wall.clone()],
+            Constraint::Collinear { walls, .. } => walls.to_vec(),
+            Constraint::Flush { faces, .. } => faces.iter().map(|f| f.to_string()).collect(),
         }
+    }
+
+    /// Whether it sets a wall's direction: `horizontal`, `vertical` or `angle`.
+    fn direction_of(&self) -> Option<&str> {
+        match self {
+            Constraint::Horizontal { wall, .. }
+            | Constraint::Vertical { wall, .. }
+            | Constraint::Angle { wall, .. } => Some(wall),
+            _ => None,
+        }
+    }
+
+    /// The unordered pair it relates, for the rule that a pair carries each kind once.
+    fn pair(&self) -> Option<(String, String)> {
+        let (a, b) = match self {
+            Constraint::Collinear { walls, .. } => (walls[0].clone(), walls[1].clone()),
+            Constraint::Flush { faces, .. } => (faces[0].to_string(), faces[1].to_string()),
+            _ => return None,
+        };
+        Some(if a <= b { (a, b) } else { (b, a) })
     }
 }
 
+/// A taped distance between two corners.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Dimension {
-    #[serde(flatten)]
-    pub target: DimTarget,
+    pub from: Corner,
+    pub to: Corner,
     pub value: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sigma: Option<f64>,
@@ -323,565 +523,574 @@ pub struct Dimension {
     pub note: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum DimTarget {
-    /// Length of a face, corner to corner.
-    Length { face: String },
-    /// Perpendicular distance from the line of face `from` to the corners of face `to`, or to the
-    /// corner `to`.
-    Distance { from: String, to: String },
-    /// Straight-line distance between two corners, such as a room diagonal.
-    Between { a: String, b: String },
+/// An id: lower-case letters, digits and underscores, starting with a letter.
+/// Per wall, the rooms it borders and the side each lies on.
+pub type RoomSides<'f> = IndexMap<&'f str, Vec<(&'f str, f64)>>;
+
+pub fn valid_id(s: &str) -> bool {
+    let mut c = s.chars();
+    c.next().is_some_and(|f| f.is_ascii_lowercase())
+        && c.all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_')
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum OpeningKind {
-    Window,
-    Door,
-    DoubleDoor,
-    Panel,
-    Open,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Opening {
-    pub id: String,
-    pub face: String,
-    /// The corner of `face` that `offset` is measured from.
-    pub from: String,
-    pub kind: OpeningKind,
-    pub offset: Field,
-    pub width: Field,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub height: Option<Field>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sill: Option<Field>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub swing: Option<Tag>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub note: Option<String>,
-}
-
-impl Opening {
-    pub fn fields(&self) -> Vec<(&'static str, &Field)> {
-        let mut out = vec![("offset", &self.offset), ("width", &self.width)];
-        if let Some(h) = &self.height {
-            out.push(("height", h));
-        }
-        if let Some(s) = &self.sill {
-            out.push(("sill", s));
-        }
-        out
-    }
-}
-
-/// A measured opening value: a number with its source, or a pointer to a parameter.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct Field {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub value: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub param: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub source: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sigma: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub note: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Tag {
-    pub value: String,
-    pub source: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum Reference {
-    PlanImage(PlanImage),
-    OccupancyMap(OccupancyMap),
-}
-
-impl Reference {
-    pub fn sigma(&self) -> f64 {
-        match self {
-            Reference::PlanImage(r) => r.sigma,
-            Reference::OccupancyMap(r) => r.sigma,
-        }
-    }
-}
-
-/// A scaled plan drawing with corner pixel picks.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PlanImage {
-    pub image: String,
-    /// The rendition of `image` the picks are in; the image itself when absent.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub frame: Option<ImageFrame>,
-    pub sigma: f64,
-    pub scale: Vec<ScaleAnchor>,
-    pub origin: ImageOrigin,
-    pub corners: IndexMap<String, [f64; 2]>,
-    /// Room areas the drawing states, m², by room id.
-    #[serde(default)]
-    pub areas: IndexMap<String, f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stated_area: Option<StatedArea>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub note: Option<String>,
-}
-
-/// The image turned clockwise by `rotate_deg`, then resized to `width` × `height` pixels.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ImageFrame {
-    pub width: f64,
-    pub height: f64,
-    #[serde(default)]
-    pub rotate_deg: f64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub note: Option<String>,
-}
-
-/// Gross floor areas the document states, m².
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct StatedArea {
-    pub internal: f64,
-    pub external: f64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub note: Option<String>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Axis {
-    X,
-    Y,
-}
-
-/// Pixels per metre along one image axis: the picked span from `from` to `to` is `m` metres.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ScaleAnchor {
-    pub axis: Axis,
-    pub from: String,
-    pub to: String,
-    pub m: f64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub note: Option<String>,
-}
-
-/// The corner whose pick maps to the plan origin.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ImageOrigin {
-    pub corner: String,
-}
-
-/// A robot occupancy map with straight wall segments assigned to faces. The solver fits a
-/// similarity transform from map to plan.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct OccupancyMap {
-    pub image: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub yaml: Option<String>,
-    pub resolution: f64,
-    pub sigma: f64,
-    pub initial: MapInitial,
-    #[serde(default)]
-    pub segments: Vec<Segment>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub note: Option<String>,
-}
-
-/// Initial guess for the map-to-plan transform: rotation, scale, and the map point that lands on
-/// the plan origin.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct MapInitial {
-    pub rotation_deg: f64,
-    pub scale: f64,
-    pub origin_at: [f64; 2],
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub note: Option<String>,
-}
-
-/// A wall segment in map metres: x is the pixel column times `resolution`, y the row times
-/// `resolution`, so y runs down the image.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Segment {
-    pub face: String,
-    pub a: [f64; 2],
-    pub b: [f64; 2],
-}
-
-impl Measurements {
-    /// Parses and validates a measurements file. A field the format does not define is an error.
-    pub fn from_json(s: &str) -> Result<Self, crate::Error> {
-        let raw: Value = serde_json::from_str(s)?;
-        let m: Measurements = serde_json::from_value(raw.clone())?;
-        if let Some(path) = unknown_field(&raw, &serde_json::to_value(&m)?, "") {
-            return Err(crate::Error::Model(format!("unknown field {path}")));
-        }
-        m.validate()?;
-        Ok(m)
-    }
-
-    pub fn tape_sigma(&self) -> f64 {
-        self.settings.sigma.tape
-    }
-
-    /// What the source id names; `None` when it names nothing.
-    pub fn evidence(&self, id: &str) -> Option<Evidence> {
-        match (self.sources.get(id), self.references.get(id)) {
-            (Some(s), _) => Some(Evidence::Source(s.kind)),
-            (None, Some(Reference::PlanImage(_))) => Some(Evidence::PlanImage),
-            (None, Some(Reference::OccupancyMap(_))) => Some(Evidence::OccupancyMap),
-            (None, None) => None,
-        }
-    }
-
-    /// Checks that every id the file uses is defined.
-    pub fn validate(&self) -> Result<(), crate::Error> {
-        self.validate_rooms()?;
-        self.validate_floors()?;
-        self.validate_faces()?;
-        self.validate_constraints()?;
-        self.validate_dimensions()?;
-        self.validate_openings()?;
-        self.validate_references()?;
-        self.validate_sources()
-    }
-
-    fn need_source(&self, id: &str, ctx: &str) -> Result<(), crate::Error> {
-        match self.evidence(id) {
-            Some(_) => Ok(()),
-            None => invalid(format!(
-                "{ctx}: source {id} is neither in sources nor a reference"
-            )),
-        }
-    }
-
-    /// Every `source` names a source or a reference, and no id is both.
-    fn validate_sources(&self) -> Result<(), crate::Error> {
-        if let Some(id) = self
-            .sources
-            .keys()
-            .find(|id| self.references.contains_key(*id))
-        {
-            return invalid(format!("source {id} is also a reference"));
-        }
-        for (name, p) in &self.parameters {
-            self.need_source(&p.source, &format!("parameter {name}"))?;
-        }
-        for (i, c) in self.constraints.iter().enumerate() {
-            self.need_source(&c.source, &format!("constraint {i}"))?;
-        }
-        for (i, d) in self.dimensions.iter().enumerate() {
-            self.need_source(&d.source, &format!("dimension {i}"))?;
-        }
-        for o in &self.openings {
-            for (field, f) in o.fields() {
-                let ctx = format!("opening {}.{field}", o.id);
-                match (&f.param, &f.source) {
-                    (Some(_), None) => {}
-                    (None, Some(s)) => self.need_source(s, &ctx)?,
-                    _ => return invalid(format!("{ctx}: give either param or source")),
-                }
-            }
-            if let Some(t) = &o.swing {
-                self.need_source(&t.source, &format!("opening {}.swing", o.id))?;
-            }
-        }
-        Ok(())
-    }
-
-    fn need_corner(&self, c: &str, ctx: &str) -> Result<(), crate::Error> {
-        match self.sketch.contains_key(c) {
-            true => Ok(()),
-            false => invalid(format!("{ctx}: corner {c} has no sketch position")),
-        }
-    }
-
-    /// A corner the solve estimates: sketched and in a room.
-    fn need_room_corner(&self, c: &str, ctx: &str) -> Result<(), crate::Error> {
-        self.need_corner(c, ctx)?;
-        match self
-            .rooms
-            .values()
-            .any(|r| r.corners.iter().any(|rc| rc == c))
-        {
-            true => Ok(()),
-            false => invalid(format!("{ctx}: corner {c} is in no room")),
-        }
-    }
-
-    fn need_face(&self, f: &str, ctx: &str) -> Result<(), crate::Error> {
-        match self.faces.contains_key(f) {
-            true => Ok(()),
-            false => invalid(format!("{ctx}: unknown face {f}")),
-        }
-    }
-
-    fn need_param(&self, p: &str, ctx: &str) -> Result<(), crate::Error> {
-        match self.parameters.contains_key(p) {
-            true => Ok(()),
-            false => invalid(format!("{ctx}: unknown parameter {p}")),
-        }
-    }
-
-    fn validate_rooms(&self) -> Result<(), crate::Error> {
-        for (id, room) in &self.rooms {
-            if !self.floors.contains_key(&room.floor) {
-                return invalid(format!("room {id}: unknown floor {}", room.floor));
-            }
-            if room.corners.len() < 3 {
-                return invalid(format!("room {id}: fewer than 3 corners"));
-            }
-            for c in &room.corners {
-                self.need_corner(c, &format!("room {id}"))?;
-            }
-            let poly: Vec<[f64; 2]> = room.corners.iter().map(|c| self.sketch[c]).collect();
-            if crate::plan::signed_area(&poly) <= 0.0 {
-                return invalid(format!(
-                    "room {id}: corners must run clockwise on the plan (x east, y south); in the sketch they run anticlockwise"
-                ));
-            }
-        }
-        Ok(())
-    }
-
-    fn validate_floors(&self) -> Result<(), crate::Error> {
-        if self.floors.len() != 1 {
-            return invalid(format!(
-                "{} floors: the solve handles exactly one floor",
-                self.floors.len()
-            ));
-        }
-        for (id, f) in &self.floors {
-            let ctx = format!("floor {id}");
-            self.need_param(&f.height, &ctx)?;
-            if self.parameters[&f.height].unit() != Unit::M {
-                return invalid(format!("{ctx}: height parameter {} needs unit m", f.height));
-            }
-            self.need_room_corner(&f.origin.corner, &format!("{ctx} origin"))?;
-            let on_floor = self
-                .rooms
-                .values()
-                .any(|r| r.floor == *id && r.corners.contains(&f.origin.corner));
-            if !on_floor {
-                return invalid(format!(
-                    "{ctx}: origin corner {} is in no room on this floor",
-                    f.origin.corner
-                ));
-            }
-        }
-        Ok(())
-    }
-
-    fn validate_faces(&self) -> Result<(), crate::Error> {
-        for (id, f) in &self.faces {
-            let Some(room) = self.rooms.get(&f.room) else {
-                return invalid(format!("face {id}: unknown room {}", f.room));
-            };
-            let n = room.corners.len();
-            let ia = room.corners.iter().position(|c| *c == f.from);
-            let ib = room.corners.iter().position(|c| *c == f.to);
-            match (ia, ib) {
-                (Some(a), Some(b)) if (a + 1) % n == b || (b + 1) % n == a => {}
-                _ => {
-                    return invalid(format!(
-                        "face {id}: {} and {} are not neighbours in room {}",
-                        f.from, f.to, f.room
-                    ))
-                }
-            }
-            if room.kind == RoomKind::Outdoor && f.kind != FaceKind::Open {
-                return invalid(format!(
-                    "face {id}: a face of outdoor room {} must be open; the wall it lies against \
-                     belongs to the indoor room",
-                    f.room
-                ));
-            }
-            if let Some(t) = &f.thickness {
-                self.need_param(t, &format!("face {id}"))?;
-                if f.kind == FaceKind::Open {
-                    return invalid(format!("face {id}: an open face carries no wall thickness"));
-                }
-            }
-        }
-        Ok(())
-    }
-
-    fn validate_constraints(&self) -> Result<(), crate::Error> {
-        for (i, c) in self.constraints.iter().enumerate() {
-            let ctx = format!("constraint {i} ({})", c.relation.kind());
-            if c.basis == Basis::Assumed && c.sigma.is_none() {
-                return invalid(format!("{ctx}: an assumed constraint needs a sigma"));
-            }
-            match &c.relation {
-                Relation::Horizontal { face, points } | Relation::Vertical { face, points } => {
-                    match (face, points) {
-                        (Some(f), None) => self.need_face(f, &ctx)?,
-                        (None, Some([a, b])) => {
-                            self.need_room_corner(a, &ctx)?;
-                            self.need_room_corner(b, &ctx)?;
-                        }
-                        _ => return invalid(format!("{ctx}: give either face or points")),
-                    }
-                }
-                Relation::Angle { face, param } => {
-                    self.need_face(face, &ctx)?;
-                    let Some((name, _)) = parse_angle_param(param) else {
-                        return invalid(format!("{ctx}: bad param {param}"));
-                    };
-                    self.need_param(name, &ctx)?;
-                    if self.parameters[name].unit() != Unit::Deg {
-                        return invalid(format!("{ctx}: angle parameter {name} needs unit deg"));
-                    }
-                }
-                Relation::ParallelOffset { faces, thickness } => {
-                    self.need_face(&faces[0], &ctx)?;
-                    self.need_face(&faces[1], &ctx)?;
-                    self.need_param(thickness, &ctx)?;
-                }
-                Relation::Collinear { faces } => {
-                    self.need_face(&faces[0], &ctx)?;
-                    self.need_face(&faces[1], &ctx)?;
-                }
-                Relation::PointOnFace {
-                    point,
-                    face,
-                    offset,
-                    offset_scale,
-                } => {
-                    if offset_scale.is_some() && offset.is_none() {
-                        return invalid(format!("{ctx}: offset_scale without an offset"));
-                    }
-                    self.need_room_corner(point, &ctx)?;
-                    self.need_face(face, &ctx)?;
-                    if let Some(o) = offset {
-                        self.need_param(o, &ctx)?;
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-
-    fn validate_dimensions(&self) -> Result<(), crate::Error> {
-        for (i, d) in self.dimensions.iter().enumerate() {
-            let ctx = format!("dimension {i}");
-            match &d.target {
-                DimTarget::Length { face } => self.need_face(face, &ctx)?,
-                DimTarget::Between { a, b } => {
-                    self.need_room_corner(a, &ctx)?;
-                    self.need_room_corner(b, &ctx)?;
-                }
-                DimTarget::Distance { from, to } => {
-                    self.need_face(from, &ctx)?;
-                    if !self.faces.contains_key(to) {
-                        self.need_room_corner(to, &ctx)?;
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-
-    fn validate_openings(&self) -> Result<(), crate::Error> {
-        for o in &self.openings {
-            let ctx = format!("opening {}", o.id);
-            self.need_face(&o.face, &ctx)?;
-            let f = &self.faces[&o.face];
-            if o.from != f.from && o.from != f.to {
-                return invalid(format!(
-                    "{ctx}: {} is not a corner of face {}",
-                    o.from, o.face
-                ));
-            }
-            for (_, fld) in o.fields() {
-                if let Some(p) = &fld.param {
-                    self.need_param(p, &ctx)?;
-                }
-            }
-        }
-        Ok(())
-    }
-
-    fn validate_references(&self) -> Result<(), crate::Error> {
-        for (id, r) in &self.references {
-            let ctx = format!("reference {id}");
-            match r {
-                Reference::PlanImage(p) => {
-                    for axis in [Axis::X, Axis::Y] {
-                        let n = p.scale.iter().filter(|a| a.axis == axis).count();
-                        if n != 1 {
-                            return invalid(format!(
-                                "{ctx}: needs one {axis:?} scale anchor, has {n}"
-                            ));
-                        }
-                    }
-                    if let Some(a) = p.scale.iter().find(|a| !a.m.is_finite() || a.m <= 0.0) {
-                        return invalid(format!("{ctx}: scale anchor of {} m", a.m));
-                    }
-                    for c in p.scale.iter().flat_map(|a| [&a.from, &a.to]) {
-                        if !p.corners.contains_key(c) {
-                            return invalid(format!("{ctx}: scale corner {c} has no pick"));
-                        }
-                    }
-                    if !p.corners.contains_key(&p.origin.corner) {
-                        return invalid(format!("{ctx}: origin corner has no pick"));
-                    }
-                }
-                Reference::OccupancyMap(m) => {
-                    for s in &m.segments {
-                        self.need_face(&s.face, &ctx)?;
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-}
-
-/// Path of the first key in `raw` that the typed model dropped, found by comparing the file with
-/// the model written back out. serde's `deny_unknown_fields` cannot do this because constraints
-/// and dimensions flatten their kind's fields. A key may be absent from `known` when its value is
-/// null or false, since the model skips empty options and false flags when it writes.
-fn unknown_field(raw: &Value, known: &Value, path: &str) -> Option<String> {
-    match (raw, known) {
-        (Value::Object(r), Value::Object(k)) => r.iter().find_map(|(key, v)| {
-            let p = match path {
-                "" => key.clone(),
-                _ => format!("{path}.{key}"),
-            };
-            match k.get(key) {
-                Some(kv) => unknown_field(v, kv, &p),
-                None if matches!(v, Value::Null | Value::Bool(false)) => None,
-                None => Some(p),
-            }
-        }),
-        (Value::Array(r), Value::Array(k)) => r
+/// Path of the first `null` in a JSON document.
+fn find_null(v: &Value, path: &str) -> Option<String> {
+    match v {
+        Value::Null => Some(path.to_string()),
+        Value::Object(m) => m
             .iter()
-            .zip(k)
+            .find_map(|(k, v)| find_null(v, &format!("{path}/{k}"))),
+        Value::Array(a) => a
+            .iter()
             .enumerate()
-            .find_map(|(i, (v, kv))| unknown_field(v, kv, &format!("{path}[{i}]"))),
+            .find_map(|(i, v)| find_null(v, &format!("{path}/{i}"))),
         _ => None,
     }
 }
 
-fn invalid(s: String) -> Result<(), crate::Error> {
-    Err(crate::Error::Model(s))
+fn invalid<T>(s: String) -> Result<T, Error> {
+    Err(Error::Model(s))
 }
 
-/// Splits an angle reference such as `theta+90` into the parameter name and an offset in degrees.
-pub fn parse_angle_param(s: &str) -> Option<(&str, f64)> {
-    let s = s.trim();
-    match s.find(['+', '-']) {
-        None => Some((s, 0.0)),
-        Some(i) => {
-            let off: f64 = s[i..].replace(' ', "").parse().ok()?;
-            Some((s[..i].trim(), off))
+/// Twice the signed area of a polygon: positive when it runs anticlockwise.
+pub fn signed_area2(poly: &[[f64; 2]]) -> f64 {
+    (0..poly.len())
+        .map(|i| {
+            let (p, q) = (poly[i], poly[(i + 1) % poly.len()]);
+            p[0] * q[1] - p[1] * q[0]
+        })
+        .sum()
+}
+
+impl Measurements {
+    /// Parses and validates a measurements file. A key the format does not define, or a `null`,
+    /// is an error.
+    pub fn from_json(s: &str) -> Result<Self, Error> {
+        let raw: Value = serde_json::from_str(s)?;
+        if let Some(path) = find_null(&raw, "") {
+            return invalid(format!("{path}: null is not a value; leave the key out"));
+        }
+        let m: Measurements = serde_json::from_str(s)?;
+        m.validate()?;
+        Ok(m)
+    }
+
+    /// The only floor.
+    pub fn floor(&self) -> (&String, &Floor) {
+        self.floors.first().expect("validated: one floor")
+    }
+
+    pub fn source_kind(&self, id: &str) -> Option<SourceKind> {
+        self.sources.get(id).map(|s| s.kind)
+    }
+
+    /// A reading's sigma: its own, or its source's.
+    pub fn reading_sigma(&self, sigma: Option<f64>, source: &str) -> Option<f64> {
+        sigma.or_else(|| self.sources.get(source).and_then(|s| s.sigma))
+    }
+
+    /// Every rule the schema cannot express: references resolve, rooms close over walls, a wall
+    /// has one direction constraint, a pair carries each kind once, ids are unique per kind, one
+    /// floor.
+    pub fn validate(&self) -> Result<(), Error> {
+        self.validate_ids()?;
+        if self.floors.len() != 1 {
+            return invalid(format!(
+                "{} floors: the solver handles exactly one",
+                self.floors.len()
+            ));
+        }
+        if self.settings.complete_sigma <= 0.0 || self.settings.constraint_sigma <= 0.0 {
+            return invalid("settings: sigmas must be positive".into());
+        }
+        self.validate_sources()?;
+        self.validate_parameters()?;
+        let (fid, floor) = self.floor();
+        self.validate_floor(fid, floor)?;
+        let sides = self.room_sides(floor)?;
+        self.validate_beyond(floor, &sides)?;
+        self.validate_openings(floor)?;
+        for (list, cs) in [
+            ("constraints", &self.constraints),
+            ("candidates", &self.candidates),
+        ] {
+            self.validate_constraints(list, cs, floor)?;
+        }
+        self.validate_dimensions(floor)?;
+        self.validate_image_sources(floor)?;
+        self.validate_used_parameters(floor)
+    }
+
+    fn validate_ids(&self) -> Result<(), Error> {
+        let mut seen: HashMap<&str, HashSet<&str>> = HashMap::new();
+        let mut ids: Vec<(&str, &str)> = Vec::new();
+        ids.extend(self.sources.keys().map(|k| ("source", k.as_str())));
+        ids.extend(self.parameters.keys().map(|k| ("parameter", k.as_str())));
+        ids.extend(self.floors.keys().map(|k| ("floor", k.as_str())));
+        ids.extend(self.dimensions.keys().map(|k| ("dimension", k.as_str())));
+        for f in self.floors.values() {
+            ids.extend(f.nodes.keys().map(|k| ("node", k.as_str())));
+            ids.extend(f.walls.keys().map(|k| ("wall", k.as_str())));
+            ids.extend(f.rooms.keys().map(|k| ("room", k.as_str())));
+            ids.extend(f.openings.keys().map(|k| ("opening", k.as_str())));
+        }
+        for (kind, id) in ids {
+            if !valid_id(id) {
+                return invalid(format!("{kind} id {id:?} must match ^[a-z][a-z0-9_]*$"));
+            }
+            if !seen.entry(kind).or_default().insert(id) {
+                return invalid(format!("{kind} id {id} is used twice"));
+            }
+        }
+        Ok(())
+    }
+
+    fn need_source(&self, id: &str, ctx: &str) -> Result<SourceKind, Error> {
+        match self.sources.get(id) {
+            Some(s) => Ok(s.kind),
+            None => invalid(format!("{ctx}: unknown source {id}")),
         }
     }
+
+    fn need_param(&self, id: &str, unit: Unit, ctx: &str) -> Result<(), Error> {
+        match self.parameters.get(id) {
+            None => invalid(format!("{ctx}: unknown parameter {id}")),
+            Some(p) if p.unit() != unit => {
+                invalid(format!("{ctx}: parameter {id} needs unit {unit:?}"))
+            }
+            Some(_) => Ok(()),
+        }
+    }
+
+    fn need_sigma(&self, sigma: Option<f64>, source: &str, ctx: &str) -> Result<(), Error> {
+        match self.reading_sigma(sigma, source) {
+            Some(s) if s > 0.0 => Ok(()),
+            Some(_) => invalid(format!("{ctx}: sigma must be positive")),
+            None => invalid(format!(
+                "{ctx}: no sigma on the reading or on its source {source}"
+            )),
+        }
+    }
+
+    fn validate_sources(&self) -> Result<(), Error> {
+        for (id, s) in &self.sources {
+            let ctx = format!("source {id}");
+            if s.sigma.is_some_and(|v| v <= 0.0) {
+                return invalid(format!("{ctx}: sigma must be positive"));
+            }
+            if s.kind.is_image() {
+                if s.image.is_none() || s.transform.is_none() || s.sigma.is_none() {
+                    return invalid(format!(
+                        "{ctx}: an image source needs image, transform and sigma"
+                    ));
+                }
+                if s.transform.is_some_and(|t| t.scale <= 0.0) {
+                    return invalid(format!("{ctx}: transform scale must be positive"));
+                }
+            } else if s.image.is_some()
+                || s.transform.is_some()
+                || !s.picks.is_empty()
+                || !s.segments.is_empty()
+            {
+                return invalid(format!(
+                    "{ctx}: only plan_image and occupancy_map sources take image, transform, picks and segments"
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_parameters(&self) -> Result<(), Error> {
+        for (id, p) in &self.parameters {
+            let ctx = format!("parameter {id}");
+            match (&p.value, &p.source) {
+                (Some(_), Some(src)) => {
+                    self.need_source(src, &ctx)?;
+                    self.need_sigma(p.sigma, src, &ctx)?;
+                }
+                (None, None) if p.sigma.is_none() => {}
+                _ => {
+                    return invalid(format!(
+                        "{ctx}: a reading needs value and source together; sigma only with them"
+                    ))
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_floor(&self, fid: &str, floor: &Floor) -> Result<(), Error> {
+        let ctx = format!("floor {fid}");
+        self.need_param(&floor.height, Unit::M, &ctx)?;
+        match floor.nodes.get(&self.origin) {
+            None => return invalid(format!("origin: unknown node {}", self.origin)),
+            Some(n) if n.at != [0.0, 0.0] => {
+                return invalid(format!(
+                    "origin: node {} is held at [0, 0]; its at is {:?}",
+                    self.origin, n.at
+                ))
+            }
+            Some(_) => {}
+        }
+        if let Some((id, _)) = floor
+            .nodes
+            .iter()
+            .find(|(_, n)| !n.at.iter().all(|v| v.is_finite()))
+        {
+            return invalid(format!("node {id}: at must be finite"));
+        }
+        let mut pairs: HashMap<(&str, &str), &str> = HashMap::new();
+        for (id, w) in &floor.walls {
+            let ctx = format!("wall {id}");
+            for n in &w.nodes {
+                if !floor.nodes.contains_key(n) {
+                    return invalid(format!("{ctx}: unknown node {n}"));
+                }
+            }
+            if w.nodes[0] == w.nodes[1] {
+                return invalid(format!("{ctx}: joins node {} to itself", w.nodes[0]));
+            }
+            match (&w.thickness, w.is_virtual()) {
+                (Some(_), true) => {
+                    return invalid(format!("{ctx}: a virtual wall has no thickness"))
+                }
+                (None, false) => return invalid(format!("{ctx}: needs a thickness")),
+                (Some(t), false) => self.need_param(t, Unit::M, &ctx)?,
+                (None, true) => {}
+            }
+            let key = if w.nodes[0] < w.nodes[1] {
+                (w.nodes[0].as_str(), w.nodes[1].as_str())
+            } else {
+                (w.nodes[1].as_str(), w.nodes[0].as_str())
+            };
+            if let Some(other) = pairs.insert(key, id) {
+                return invalid(format!(
+                    "walls {other} and {id} both join {} and {}",
+                    key.0, key.1
+                ));
+            }
+        }
+        for (id, r) in &floor.rooms {
+            let ctx = format!("room {id}");
+            if r.nodes.len() < 3 {
+                return invalid(format!("{ctx}: fewer than 3 nodes"));
+            }
+            let mut seen = HashSet::new();
+            for n in &r.nodes {
+                if !floor.nodes.contains_key(n) {
+                    return invalid(format!("{ctx}: unknown node {n}"));
+                }
+                if !seen.insert(n) {
+                    return invalid(format!("{ctx}: node {n} appears twice"));
+                }
+            }
+            for k in 0..r.nodes.len() {
+                let (a, b) = (&r.nodes[k], &r.nodes[(k + 1) % r.nodes.len()]);
+                if wall_between(floor, a, b).is_none() {
+                    return invalid(format!("{ctx}: no wall joins {a} and {b}"));
+                }
+            }
+            let poly: Vec<[f64; 2]> = r.nodes.iter().map(|n| floor.nodes[n].at).collect();
+            if signed_area2(&poly) == 0.0 {
+                return invalid(format!(
+                    "{ctx}: its sketch has no area, so it has no inside"
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// For every wall, the rooms it borders and the side each lies on: `+1` left of the wall
+    /// walked from its first node, `-1` right. A room's side follows from the direction its node
+    /// loop runs in the sketch.
+    pub fn room_sides<'f>(&self, floor: &'f Floor) -> Result<RoomSides<'f>, Error> {
+        let mut sides: IndexMap<&str, Vec<(&str, f64)>> =
+            floor.walls.keys().map(|w| (w.as_str(), vec![])).collect();
+        for (rid, r) in &floor.rooms {
+            let poly: Vec<[f64; 2]> = r.nodes.iter().map(|n| floor.nodes[n].at).collect();
+            let turn = signed_area2(&poly).signum();
+            for k in 0..r.nodes.len() {
+                let (a, b) = (&r.nodes[k], &r.nodes[(k + 1) % r.nodes.len()]);
+                let w = wall_between(floor, a, b).expect("validated");
+                let along = if floor.walls[w].nodes[0] == *a {
+                    1.0
+                } else {
+                    -1.0
+                };
+                let side = turn * along;
+                let list = sides.get_mut(w.as_str()).unwrap();
+                if let Some((other, _)) = list.iter().find(|(_, s)| *s == side) {
+                    return invalid(format!(
+                        "rooms {other} and {rid} lie on the same side of wall {w}"
+                    ));
+                }
+                list.push((rid.as_str(), side));
+            }
+        }
+        Ok(sides)
+    }
+
+    fn validate_beyond(
+        &self,
+        floor: &Floor,
+        sides: &IndexMap<&str, Vec<(&str, f64)>>,
+    ) -> Result<(), Error> {
+        for (id, w) in &floor.walls {
+            if w.beyond.is_some() && sides[id.as_str()].len() == 2 {
+                return invalid(format!(
+                    "wall {id}: rooms border both its sides, so nothing lies beyond it"
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn need_corner(&self, floor: &Floor, c: &Corner, ctx: &str) -> Result<(), Error> {
+        match floor.rooms.get(&c.room) {
+            None => invalid(format!("{ctx}: unknown room {}", c.room)),
+            Some(r) if !r.nodes.contains(&c.node) => {
+                invalid(format!("{ctx}: node {} is not in room {}", c.node, c.room))
+            }
+            Some(_) => Ok(()),
+        }
+    }
+
+    fn need_face(&self, floor: &Floor, f: &FaceRef, ctx: &str) -> Result<(), Error> {
+        let Some(r) = floor.rooms.get(&f.room) else {
+            return invalid(format!("{ctx}: unknown room {}", f.room));
+        };
+        let Some(w) = floor.walls.get(&f.wall) else {
+            return invalid(format!("{ctx}: unknown wall {}", f.wall));
+        };
+        if !borders(r, w) {
+            return invalid(format!(
+                "{ctx}: wall {} does not border room {}",
+                f.wall, f.room
+            ));
+        }
+        Ok(())
+    }
+
+    fn need_wall<'f>(&self, floor: &'f Floor, w: &str, ctx: &str) -> Result<&'f Wall, Error> {
+        floor
+            .walls
+            .get(w)
+            .ok_or_else(|| Error::Model(format!("{ctx}: unknown wall {w}")))
+    }
+
+    fn validate_field(&self, f: &Field, ctx: &str) -> Result<(), Error> {
+        match (&f.parameter, &f.value, &f.source) {
+            (Some(p), None, None) if f.sigma.is_none() => match self.parameters.get(p) {
+                None => invalid(format!("{ctx}: unknown parameter {p}")),
+                Some(_) => self.need_param(p, Unit::M, ctx),
+            },
+            (None, Some(_), Some(src)) => {
+                self.need_source(src, ctx)?;
+                self.need_sigma(f.sigma, src, ctx)
+            }
+            _ => invalid(format!(
+                "{ctx}: give a reading (value and source) or a parameter"
+            )),
+        }
+    }
+
+    fn validate_openings(&self, floor: &Floor) -> Result<(), Error> {
+        for (id, o) in &floor.openings {
+            let ctx = format!("opening {id}");
+            let w = self.need_wall(floor, &o.wall, &ctx)?;
+            let face = FaceRef {
+                room: o.from.room.clone(),
+                wall: o.wall.clone(),
+            };
+            self.need_face(floor, &face, &ctx)?;
+            if !w.nodes.contains(&o.from.node) {
+                return invalid(format!(
+                    "{ctx}: from node {} is not an end of wall {}",
+                    o.from.node, o.wall
+                ));
+            }
+            for name in OPENING_FIELDS {
+                if let Some(f) = o.field(name) {
+                    self.validate_field(f, &format!("{ctx}.{name}"))?;
+                }
+            }
+            let door = o.kind == OpeningKind::Door;
+            if !door
+                && (o.leaves.is_some()
+                    || o.motion.is_some()
+                    || o.into.is_some()
+                    || o.hinge.is_some())
+            {
+                return invalid(format!(
+                    "{ctx}: leaves, motion, into and hinge belong to a door"
+                ));
+            }
+            if let Some(r) = &o.into {
+                let face = FaceRef {
+                    room: r.clone(),
+                    wall: o.wall.clone(),
+                };
+                self.need_face(floor, &face, &format!("{ctx}.into"))?;
+            }
+            if let Some(h) = &o.hinge {
+                if !w.nodes.contains(h) {
+                    return invalid(format!(
+                        "{ctx}: hinge node {h} is not an end of wall {}",
+                        o.wall
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_constraints(
+        &self,
+        list: &str,
+        cs: &[Constraint],
+        floor: &Floor,
+    ) -> Result<(), Error> {
+        let mut directed: HashMap<&str, usize> = HashMap::new();
+        let mut pairs: HashSet<(&str, String, String)> = HashSet::new();
+        for (i, c) in cs.iter().enumerate() {
+            let ctx = format!("{list}[{i}] ({})", c.kind());
+            self.need_source(c.source(), &ctx)?;
+            if c.sigma().is_some_and(|s| s <= 0.0) {
+                return invalid(format!("{ctx}: sigma must be positive"));
+            }
+            match c {
+                Constraint::Horizontal { wall, .. } | Constraint::Vertical { wall, .. } => {
+                    self.need_wall(floor, wall, &ctx)?;
+                }
+                Constraint::Angle {
+                    wall, parameter, ..
+                } => {
+                    self.need_wall(floor, wall, &ctx)?;
+                    self.need_param(parameter, Unit::Deg, &ctx)?;
+                }
+                Constraint::Collinear { walls, .. } => {
+                    let a = self.need_wall(floor, &walls[0], &ctx)?;
+                    let b = self.need_wall(floor, &walls[1], &ctx)?;
+                    if walls[0] == walls[1] {
+                        return invalid(format!("{ctx}: names wall {} twice", walls[0]));
+                    }
+                    let shared = a.nodes.iter().find(|n| b.nodes.contains(n));
+                    let turned_by_room = |n: &String| {
+                        floor
+                            .rooms
+                            .values()
+                            .any(|r| borders(r, a) && borders(r, b) && r.nodes.contains(n))
+                    };
+                    if a.thickness != b.thickness && shared.is_some_and(turned_by_room) {
+                        return invalid(format!(
+                            "{ctx}: walls {} and {} differ in thickness and meet at a corner of \
+                             one room; give each its own node and hold their faces with flush",
+                            walls[0], walls[1]
+                        ));
+                    }
+                }
+                Constraint::Flush { faces, .. } => {
+                    self.need_face(floor, &faces[0], &ctx)?;
+                    self.need_face(floor, &faces[1], &ctx)?;
+                    if faces[0] == faces[1] {
+                        return invalid(format!("{ctx}: names face {} twice", faces[0]));
+                    }
+                }
+            }
+            if let Some(w) = c.direction_of() {
+                if let Some(j) = directed.insert(w, i) {
+                    return invalid(format!(
+                        "{ctx}: wall {w} already has a direction from {list}[{j}] ({})",
+                        cs[j].kind()
+                    ));
+                }
+            }
+            if let Some((a, b)) = c.pair() {
+                if !pairs.insert((c.kind(), a.clone(), b.clone())) {
+                    return invalid(format!("{ctx}: {a} and {b} already carry {}", c.kind()));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_dimensions(&self, floor: &Floor) -> Result<(), Error> {
+        for (id, d) in &self.dimensions {
+            let ctx = format!("dimension {id}");
+            self.need_corner(floor, &d.from, &ctx)?;
+            self.need_corner(floor, &d.to, &ctx)?;
+            if d.from == d.to {
+                return invalid(format!("{ctx}: from and to are the same corner"));
+            }
+            self.need_source(&d.source, &ctx)?;
+            self.need_sigma(d.sigma, &d.source, &ctx)?;
+        }
+        Ok(())
+    }
+
+    fn validate_image_sources(&self, floor: &Floor) -> Result<(), Error> {
+        for (id, s) in &self.sources {
+            for (i, p) in s.picks.iter().enumerate() {
+                let ctx = format!("source {id} pick {i}");
+                match &p.at.room {
+                    Some(room) => {
+                        let c = Corner {
+                            room: room.clone(),
+                            node: p.at.node.clone(),
+                        };
+                        self.need_corner(floor, &c, &ctx)?;
+                    }
+                    None if !floor.nodes.contains_key(&p.at.node) => {
+                        return invalid(format!("{ctx}: unknown node {}", p.at.node));
+                    }
+                    None => {}
+                }
+            }
+            for (i, seg) in s.segments.iter().enumerate() {
+                self.need_face(floor, &seg.face, &format!("source {id} segment {i}"))?;
+                if seg.a == seg.b {
+                    return invalid(format!("source {id} segment {i}: a and b are one pixel"));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// A parameter that sets geometry needs a value or an `initial` to start from.
+    fn validate_used_parameters(&self, floor: &Floor) -> Result<(), Error> {
+        let used = floor
+            .walls
+            .values()
+            .filter_map(|w| w.thickness.as_deref())
+            .chain(self.constraints.iter().filter_map(|c| match c {
+                Constraint::Angle { parameter, .. } => Some(parameter.as_str()),
+                _ => None,
+            }));
+        for p in used {
+            let par = &self.parameters[p];
+            if par.value.is_none() && par.initial.is_none() {
+                return invalid(format!(
+                    "parameter {p}: sets geometry, so it needs a value or an initial"
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The wall joining two nodes.
+pub fn wall_between<'f>(floor: &'f Floor, a: &str, b: &str) -> Option<&'f String> {
+    floor.walls.iter().find_map(|(id, w)| {
+        let n = &w.nodes;
+        ((n[0] == a && n[1] == b) || (n[0] == b && n[1] == a)).then_some(id)
+    })
+}
+
+/// Whether a wall joins two consecutive nodes of a room.
+pub fn borders(r: &Room, w: &Wall) -> bool {
+    let k = r.nodes.len();
+    (0..k).any(|i| {
+        let (a, b) = (&r.nodes[i], &r.nodes[(i + 1) % k]);
+        (w.nodes[0] == *a && w.nodes[1] == *b) || (w.nodes[0] == *b && w.nodes[1] == *a)
+    })
 }

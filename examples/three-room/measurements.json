@@ -1,17 +1,15 @@
 {
-  "units": "m",
+  "name": "Three-room home",
+  "origin": "corner_nw",
   "settings": {
     "complete_sigma": 0.05,
-    "sigma": {
-      "direction": 0.002,
-      "offset": 0.005,
-      "tape": 0.01
-    }
+    "constraint_sigma": 0.002
   },
   "sources": {
     "tape": {
       "kind": "tape",
       "date": "2026-12-02",
+      "sigma": 0.01,
       "note": "synthetic readings, exact to the model"
     },
     "site": {
@@ -20,26 +18,26 @@
     }
   },
   "parameters": {
-    "wall_outer": {
-      "prior": 0.3,
+    "outer_wall": {
+      "value": 0.3,
       "sigma": 0.005,
       "source": "tape",
       "note": "taped at the window reveal"
     },
-    "wall_inner": {
-      "prior": 0.1,
+    "inner_wall": {
+      "value": 0.1,
       "sigma": 0.005,
       "source": "tape",
       "note": "taped at the lounge/study doorway"
     },
-    "wall_spine": {
-      "prior": 0.15,
+    "spine_wall": {
+      "value": 0.15,
       "sigma": 0.005,
       "source": "tape",
       "note": "taped at the lounge door reveal"
     },
-    "room_height": {
-      "prior": 2.5,
+    "storey_height": {
+      "value": 2.5,
       "sigma": 0.005,
       "source": "tape"
     }
@@ -48,447 +46,431 @@
     "ground": {
       "name": "Ground floor",
       "elevation": 0,
-      "height": "room_height",
-      "origin": {
-        "corner": "lg_nw"
+      "height": "storey_height",
+      "nodes": {
+        "corner_nw": {
+          "at": [
+            0,
+            0
+          ]
+        },
+        "top_mid": {
+          "at": [
+            3.98,
+            0.025
+          ]
+        },
+        "corner_ne": {
+          "at": [
+            7.015,
+            0.03
+          ]
+        },
+        "spine_e": {
+          "at": [
+            6.97,
+            -4.01
+          ]
+        },
+        "corner_se": {
+          "at": [
+            7.03,
+            -6.02
+          ]
+        },
+        "corner_sw": {
+          "at": [
+            -0.02,
+            -5.975
+          ]
+        },
+        "spine_w": {
+          "at": [
+            0.015,
+            -3.97
+          ]
+        },
+        "spine_mid": {
+          "at": [
+            3.97,
+            -4.01
+          ]
+        }
+      },
+      "walls": {
+        "lounge_north": {
+          "nodes": [
+            "corner_nw",
+            "top_mid"
+          ],
+          "thickness": "outer_wall",
+          "beyond": "outside"
+        },
+        "study_north": {
+          "nodes": [
+            "top_mid",
+            "corner_ne"
+          ],
+          "thickness": "outer_wall",
+          "beyond": "outside"
+        },
+        "study_east": {
+          "nodes": [
+            "corner_ne",
+            "spine_e"
+          ],
+          "thickness": "outer_wall",
+          "beyond": "outside"
+        },
+        "passage_east": {
+          "nodes": [
+            "spine_e",
+            "corner_se"
+          ],
+          "thickness": "outer_wall",
+          "beyond": "outside"
+        },
+        "passage_south": {
+          "nodes": [
+            "corner_se",
+            "corner_sw"
+          ],
+          "thickness": "outer_wall",
+          "beyond": "outside"
+        },
+        "passage_west": {
+          "nodes": [
+            "corner_sw",
+            "spine_w"
+          ],
+          "thickness": "outer_wall",
+          "beyond": "outside"
+        },
+        "lounge_west": {
+          "nodes": [
+            "spine_w",
+            "corner_nw"
+          ],
+          "thickness": "outer_wall",
+          "beyond": "outside"
+        },
+        "lounge_study": {
+          "nodes": [
+            "top_mid",
+            "spine_mid"
+          ],
+          "thickness": "inner_wall"
+        },
+        "lounge_passage": {
+          "nodes": [
+            "spine_w",
+            "spine_mid"
+          ],
+          "thickness": "spine_wall"
+        },
+        "study_passage": {
+          "nodes": [
+            "spine_mid",
+            "spine_e"
+          ],
+          "thickness": "spine_wall"
+        }
+      },
+      "rooms": {
+        "lounge": {
+          "name": "Lounge",
+          "kind": "indoor",
+          "area_id": "lounge",
+          "nodes": [
+            "corner_nw",
+            "top_mid",
+            "spine_mid",
+            "spine_w"
+          ]
+        },
+        "study": {
+          "name": "Study",
+          "kind": "indoor",
+          "area_id": "study",
+          "nodes": [
+            "top_mid",
+            "corner_ne",
+            "spine_e",
+            "spine_mid"
+          ]
+        },
+        "passage": {
+          "name": "Passage",
+          "kind": "indoor",
+          "nodes": [
+            "spine_w",
+            "spine_mid",
+            "spine_e",
+            "corner_se",
+            "corner_sw"
+          ]
+        }
+      },
+      "openings": {
+        "lounge_window": {
+          "wall": "lounge_north",
+          "kind": "window",
+          "from": {
+            "room": "lounge",
+            "node": "corner_nw"
+          },
+          "offset": {
+            "value": 1.0,
+            "source": "tape"
+          },
+          "width": {
+            "value": 1.5,
+            "source": "tape"
+          },
+          "height": {
+            "value": 1.2,
+            "source": "tape"
+          },
+          "sill": {
+            "value": 0.9,
+            "source": "tape"
+          }
+        },
+        "lounge_door": {
+          "wall": "lounge_passage",
+          "kind": "door",
+          "from": {
+            "room": "lounge",
+            "node": "spine_w"
+          },
+          "offset": {
+            "value": 1.2,
+            "source": "tape"
+          },
+          "width": {
+            "value": 0.8,
+            "source": "tape"
+          },
+          "height": {
+            "value": 2.0,
+            "source": "tape"
+          },
+          "leaves": 1,
+          "motion": "hinged",
+          "into": "lounge",
+          "hinge": "spine_w"
+        }
       }
-    }
-  },
-  "sketch": {
-    "lg_nw": [
-      0.03,
-      -0.02
-    ],
-    "lg_ne": [
-      3.78,
-      0.025
-    ],
-    "lg_se": [
-      3.815,
-      3.805
-    ],
-    "lg_sw": [
-      -0.03,
-      3.765
-    ],
-    "sd_nw": [
-      3.93,
-      -0.02
-    ],
-    "sd_ne": [
-      6.68,
-      0.025
-    ],
-    "sd_se": [
-      6.715,
-      3.805
-    ],
-    "sd_sw": [
-      3.87,
-      3.765
-    ],
-    "ps_nw": [
-      0.03,
-      3.905
-    ],
-    "ps_ne": [
-      6.68,
-      3.95
-    ],
-    "ps_se": [
-      6.715,
-      5.73
-    ],
-    "ps_sw": [
-      -0.03,
-      5.69
-    ]
-  },
-  "rooms": {
-    "lounge": {
-      "name": "Lounge",
-      "floor": "ground",
-      "kind": "indoor",
-      "area_id": "lounge",
-      "corners": [
-        "lg_nw",
-        "lg_ne",
-        "lg_se",
-        "lg_sw"
-      ]
-    },
-    "study": {
-      "name": "Study",
-      "floor": "ground",
-      "kind": "indoor",
-      "area_id": "study",
-      "corners": [
-        "sd_nw",
-        "sd_ne",
-        "sd_se",
-        "sd_sw"
-      ]
-    },
-    "passage": {
-      "name": "Passage",
-      "floor": "ground",
-      "kind": "indoor",
-      "area_id": null,
-      "corners": [
-        "ps_nw",
-        "ps_ne",
-        "ps_se",
-        "ps_sw"
-      ]
-    }
-  },
-  "faces": {
-    "lg_n": {
-      "from": "lg_nw",
-      "to": "lg_ne",
-      "room": "lounge",
-      "thickness": "wall_outer",
-      "kind": "exterior"
-    },
-    "lg_e": {
-      "from": "lg_ne",
-      "to": "lg_se",
-      "room": "lounge",
-      "thickness": "wall_inner",
-      "kind": "interior"
-    },
-    "lg_s": {
-      "from": "lg_se",
-      "to": "lg_sw",
-      "room": "lounge",
-      "thickness": "wall_spine",
-      "kind": "interior"
-    },
-    "lg_w": {
-      "from": "lg_sw",
-      "to": "lg_nw",
-      "room": "lounge",
-      "thickness": "wall_outer",
-      "kind": "exterior"
-    },
-    "sd_n": {
-      "from": "sd_nw",
-      "to": "sd_ne",
-      "room": "study",
-      "thickness": "wall_outer",
-      "kind": "exterior"
-    },
-    "sd_e": {
-      "from": "sd_ne",
-      "to": "sd_se",
-      "room": "study",
-      "thickness": "wall_outer",
-      "kind": "exterior"
-    },
-    "sd_s": {
-      "from": "sd_se",
-      "to": "sd_sw",
-      "room": "study",
-      "thickness": "wall_spine",
-      "kind": "interior"
-    },
-    "sd_w": {
-      "from": "sd_sw",
-      "to": "sd_nw",
-      "room": "study",
-      "thickness": "wall_inner",
-      "kind": "interior"
-    },
-    "ps_n": {
-      "from": "ps_nw",
-      "to": "ps_ne",
-      "room": "passage",
-      "thickness": "wall_spine",
-      "kind": "interior"
-    },
-    "ps_e": {
-      "from": "ps_ne",
-      "to": "ps_se",
-      "room": "passage",
-      "thickness": "wall_outer",
-      "kind": "exterior"
-    },
-    "ps_s": {
-      "from": "ps_se",
-      "to": "ps_sw",
-      "room": "passage",
-      "thickness": "wall_outer",
-      "kind": "exterior"
-    },
-    "ps_w": {
-      "from": "ps_sw",
-      "to": "ps_nw",
-      "room": "passage",
-      "thickness": "wall_outer",
-      "kind": "exterior"
     }
   },
   "constraints": [
     {
       "kind": "horizontal",
-      "face": "lg_n",
-      "basis": "observed",
-      "source": "site"
-    },
-    {
-      "kind": "vertical",
-      "face": "lg_e",
-      "basis": "observed",
-      "source": "site"
-    },
-    {
-      "kind": "horizontal",
-      "face": "lg_s",
-      "basis": "observed",
-      "source": "site"
-    },
-    {
-      "kind": "vertical",
-      "face": "lg_w",
-      "basis": "observed",
-      "source": "site"
-    },
-    {
-      "kind": "horizontal",
-      "face": "sd_n",
-      "basis": "observed",
-      "source": "site"
-    },
-    {
-      "kind": "vertical",
-      "face": "sd_e",
-      "basis": "observed",
-      "source": "site"
-    },
-    {
-      "kind": "horizontal",
-      "face": "sd_s",
-      "basis": "observed",
-      "source": "site"
-    },
-    {
-      "kind": "vertical",
-      "face": "sd_w",
-      "basis": "observed",
-      "source": "site"
-    },
-    {
-      "kind": "horizontal",
-      "face": "ps_n",
-      "basis": "observed",
-      "source": "site"
-    },
-    {
-      "kind": "vertical",
-      "face": "ps_e",
-      "basis": "observed",
-      "source": "site"
-    },
-    {
-      "kind": "horizontal",
-      "face": "ps_s",
-      "basis": "observed",
-      "source": "site"
-    },
-    {
-      "kind": "vertical",
-      "face": "ps_w",
-      "basis": "observed",
-      "source": "site"
-    },
-    {
-      "kind": "parallel_offset",
-      "faces": [
-        "lg_e",
-        "sd_w"
-      ],
-      "thickness": "wall_inner",
-      "basis": "observed",
-      "source": "site"
-    },
-    {
-      "kind": "parallel_offset",
-      "faces": [
-        "lg_s",
-        "ps_n"
-      ],
-      "thickness": "wall_spine",
-      "basis": "observed",
-      "source": "site"
-    },
-    {
-      "kind": "parallel_offset",
-      "faces": [
-        "sd_s",
-        "ps_n"
-      ],
-      "thickness": "wall_spine",
-      "basis": "observed",
+      "wall": "lounge_north",
       "source": "site"
     },
     {
       "kind": "collinear",
-      "faces": [
-        "lg_n",
-        "sd_n"
+      "walls": [
+        "lounge_north",
+        "study_north"
       ],
-      "basis": "observed",
+      "source": "site"
+    },
+    {
+      "kind": "vertical",
+      "wall": "study_east",
       "source": "site"
     },
     {
       "kind": "collinear",
-      "faces": [
-        "lg_w",
-        "ps_w"
+      "walls": [
+        "study_east",
+        "passage_east"
       ],
-      "basis": "observed",
+      "source": "site"
+    },
+    {
+      "kind": "horizontal",
+      "wall": "passage_south",
+      "source": "site"
+    },
+    {
+      "kind": "vertical",
+      "wall": "lounge_west",
       "source": "site"
     },
     {
       "kind": "collinear",
-      "faces": [
-        "sd_e",
-        "ps_e"
+      "walls": [
+        "lounge_west",
+        "passage_west"
       ],
-      "basis": "observed",
+      "source": "site"
+    },
+    {
+      "kind": "vertical",
+      "wall": "lounge_study",
+      "source": "site"
+    },
+    {
+      "kind": "horizontal",
+      "wall": "lounge_passage",
+      "source": "site"
+    },
+    {
+      "kind": "collinear",
+      "walls": [
+        "lounge_passage",
+        "study_passage"
+      ],
       "source": "site"
     }
   ],
-  "dimensions": [
-    {
-      "kind": "length",
-      "face": "lg_n",
+  "dimensions": {
+    "lounge_n": {
+      "from": {
+        "room": "lounge",
+        "node": "corner_nw"
+      },
+      "to": {
+        "room": "lounge",
+        "node": "top_mid"
+      },
       "value": 3.8,
-      "sigma": 0.01,
       "source": "tape"
     },
-    {
-      "kind": "length",
-      "face": "lg_e",
+    "lounge_e": {
+      "from": {
+        "room": "lounge",
+        "node": "top_mid"
+      },
+      "to": {
+        "room": "lounge",
+        "node": "spine_mid"
+      },
       "value": 3.775,
-      "sigma": 0.01,
       "source": "tape"
     },
-    {
-      "kind": "length",
-      "face": "lg_s",
+    "lounge_s": {
+      "from": {
+        "room": "lounge",
+        "node": "spine_mid"
+      },
+      "to": {
+        "room": "lounge",
+        "node": "spine_w"
+      },
       "value": 3.8,
-      "sigma": 0.01,
       "source": "tape"
     },
-    {
-      "kind": "length",
-      "face": "lg_w",
+    "lounge_w": {
+      "from": {
+        "room": "lounge",
+        "node": "spine_w"
+      },
+      "to": {
+        "room": "lounge",
+        "node": "corner_nw"
+      },
       "value": 3.775,
-      "sigma": 0.01,
       "source": "tape"
     },
-    {
-      "kind": "length",
-      "face": "sd_n",
+    "study_n": {
+      "from": {
+        "room": "study",
+        "node": "top_mid"
+      },
+      "to": {
+        "room": "study",
+        "node": "corner_ne"
+      },
       "value": 2.8,
-      "sigma": 0.01,
       "source": "tape"
     },
-    {
-      "kind": "length",
-      "face": "sd_e",
+    "study_e": {
+      "from": {
+        "room": "study",
+        "node": "corner_ne"
+      },
+      "to": {
+        "room": "study",
+        "node": "spine_e"
+      },
       "value": 3.775,
-      "sigma": 0.01,
       "source": "tape"
     },
-    {
-      "kind": "length",
-      "face": "sd_s",
+    "study_s": {
+      "from": {
+        "room": "study",
+        "node": "spine_e"
+      },
+      "to": {
+        "room": "study",
+        "node": "spine_mid"
+      },
       "value": 2.8,
-      "sigma": 0.01,
       "source": "tape"
     },
-    {
-      "kind": "length",
-      "face": "sd_w",
+    "study_w": {
+      "from": {
+        "room": "study",
+        "node": "spine_mid"
+      },
+      "to": {
+        "room": "study",
+        "node": "top_mid"
+      },
       "value": 3.775,
-      "sigma": 0.01,
       "source": "tape"
     },
-    {
-      "kind": "length",
-      "face": "ps_n",
+    "passage_n": {
+      "from": {
+        "room": "passage",
+        "node": "spine_w"
+      },
+      "to": {
+        "room": "passage",
+        "node": "spine_e"
+      },
       "value": 6.7,
-      "sigma": 0.01,
       "source": "tape"
     },
-    {
-      "kind": "length",
-      "face": "ps_e",
+    "passage_e": {
+      "from": {
+        "room": "passage",
+        "node": "spine_e"
+      },
+      "to": {
+        "room": "passage",
+        "node": "corner_se"
+      },
       "value": 1.775,
-      "sigma": 0.01,
       "source": "tape"
     },
-    {
-      "kind": "length",
-      "face": "ps_s",
+    "passage_s": {
+      "from": {
+        "room": "passage",
+        "node": "corner_se"
+      },
+      "to": {
+        "room": "passage",
+        "node": "corner_sw"
+      },
       "value": 6.7,
-      "sigma": 0.01,
       "source": "tape"
     },
-    {
-      "kind": "length",
-      "face": "ps_w",
+    "passage_w": {
+      "from": {
+        "room": "passage",
+        "node": "corner_sw"
+      },
+      "to": {
+        "room": "passage",
+        "node": "spine_w"
+      },
       "value": 1.775,
-      "sigma": 0.01,
       "source": "tape"
     }
-  ],
-  "openings": [
-    {
-      "id": "lounge.window",
-      "face": "lg_n",
-      "from": "lg_nw",
-      "kind": "window",
-      "offset": {
-        "value": 1.0,
-        "source": "tape"
-      },
-      "width": {
-        "value": 1.5,
-        "source": "tape"
-      },
-      "height": {
-        "value": 1.2,
-        "source": "tape"
-      },
-      "sill": {
-        "value": 0.9,
-        "source": "tape"
-      }
-    },
-    {
-      "id": "lounge.door",
-      "face": "ps_n",
-      "from": "ps_nw",
-      "kind": "door",
-      "offset": {
-        "value": 1.2,
-        "source": "tape"
-      },
-      "width": {
-        "value": 0.8,
-        "source": "tape"
-      },
-      "height": {
-        "value": 2.0,
-        "source": "tape"
-      },
-      "swing": {
-        "value": "in",
-        "source": "site"
-      }
-    }
-  ]
+  }
 }

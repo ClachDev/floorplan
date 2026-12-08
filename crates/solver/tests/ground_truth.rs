@@ -1,559 +1,434 @@
-//! Ground truth: a three-room plan built from wall centrelines and thicknesses, measured on its
-//! inner faces.
-//!
-//! Rooms A and B sit side by side north of a corridor C. A partition (`t_int`) divides A from B,
-//! a corridor wall (`t_hall`) divides both from C, and exterior walls (`t_ext`) surround them. The
-//! west wall is slanted at `alpha`. A's north wall is set back, so B's west face is exterior where
-//! it faces outdoors (`B_w1`) and interior where it faces A (`B_w2`); their shared corner `B_wb`
-//! lies on the outer face of A's north wall.
-//!
-//! Each room has its own corners on its inner faces, so one centreline vertex is two or more
-//! room corners a wall thickness apart. The sketch places every corner on its centreline vertex,
-//! as the 2020 plan picks do. The readings are computed here from the geometry, independently of
-//! the solver's residuals: tape lengths and distances inside one room, lidar segments along
-//! inner faces, and plan-image picks of inner corners. No tape crosses a wall: `t_ext` and `t_int`
-//! are taped at reveals, and `t_hall` is assumed, so the lidar, which sees both faces of the
-//! corridor wall, measures it.
+//! Synthetic homes with known nodes and thicknesses. Readings are generated from the true
+//! geometry: every corner-to-corner distance within a room, and across a wall between rooms that
+//! meet at a node. Exact readings recover the truth; noisy readings land within three sigma of it.
 
-use floorplan_solver::{fit, graph, plan, solve, Measurements, ResidualOrigin, Solution};
-use serde_json::{json, Value};
+use floorplan_solver::{plan, solve, Measurements};
+use rand::rngs::SmallRng;
+use rand::{Rng, SeedableRng};
+use serde_json::{json, Map, Value};
 
-type P = [f64; 2];
-
-const T_EXT: f64 = 0.40;
-const T_INT: f64 = 0.10;
-const T_HALL: f64 = 0.25;
-/// Centrelines: A's north wall, B's north wall, the partition, the corridor wall, the east wall,
-/// the south wall. The west wall runs through (0, Y_AN) with slope `WEST_SLOPE` (dx per dy).
-const Y_AN: f64 = 1.5;
-const Y_BN: f64 = 0.0;
-const X_PART: f64 = 4.0;
-const Y_CORR: f64 = 4.0;
-const X_E: f64 = 7.0;
-const Y_S: f64 = 6.0;
-const WEST_SLOPE: f64 = 0.15;
-/// Map to plan: `plan = s R(phi) map + t`, as `[phi, tx, ty, s]`.
-const MAP: [f64; 4] = [0.05, 1.2, -0.7, 0.98];
-const ORIGIN: &str = "B_ne";
-const TAPE: f64 = 0.01;
-const LIDAR: f64 = 0.10;
-
-const ROOMS: [(&str, &[&str]); 3] = [
-    ("a", &["A_nw", "A_ne", "A_se", "A_sw"]),
-    ("b", &["B_nw", "B_ne", "B_se", "B_sw", "B_wb"]),
-    ("c", &["C_nw", "C_ne", "C_se", "C_sw"]),
-];
-/// Face, from, to, room, thickness, kind.
-const FACES: [(&str, &str, &str, &str, &str, &str); 13] = [
-    ("A_n", "A_nw", "A_ne", "a", "t_ext", "exterior"),
-    ("A_e", "A_ne", "A_se", "a", "t_int", "interior"),
-    ("A_s", "A_se", "A_sw", "a", "t_hall", "interior"),
-    ("A_w", "A_sw", "A_nw", "a", "t_ext", "exterior"),
-    ("B_n", "B_nw", "B_ne", "b", "t_ext", "exterior"),
-    ("B_e", "B_ne", "B_se", "b", "t_ext", "exterior"),
-    ("B_s", "B_se", "B_sw", "b", "t_hall", "interior"),
-    ("B_w2", "B_sw", "B_wb", "b", "t_int", "interior"),
-    ("B_w1", "B_wb", "B_nw", "b", "t_ext", "exterior"),
-    ("C_n", "C_nw", "C_ne", "c", "t_hall", "interior"),
-    ("C_e", "C_ne", "C_se", "c", "t_ext", "exterior"),
-    ("C_s", "C_se", "C_sw", "c", "t_ext", "exterior"),
-    ("C_w", "C_sw", "C_nw", "c", "t_ext", "exterior"),
-];
-
-fn west_centre(y: f64) -> P {
-    [WEST_SLOPE * (y - Y_AN), y]
+struct Home {
+    nodes: Vec<(&'static str, [f64; 2])>,
+    /// Id, nodes, thickness parameter (`None` for a virtual wall).
+    walls: Vec<(&'static str, [&'static str; 2], Option<&'static str>)>,
+    /// Id, true value, whether a tape reading of it is in the file.
+    params: Vec<(&'static str, f64, bool)>,
+    /// Id, outdoor, nodes in order.
+    rooms: Vec<(&'static str, bool, Vec<&'static str>)>,
+    constraints: Vec<Value>,
+    /// Angle parameters in degrees: id, true value.
+    angles: Vec<(&'static str, f64)>,
+    openings: Value,
 }
 
-/// The point at height `y` on the west wall's inner face, half a thickness east of its centreline.
-fn west_inner(y: f64) -> P {
-    let l = WEST_SLOPE.hypot(1.0);
-    let n = [1.0 / l, -WEST_SLOPE / l];
-    let p = [n[0] * T_EXT / 2.0, Y_AN + n[1] * T_EXT / 2.0];
-    [p[0] + WEST_SLOPE * (y - p[1]), y]
+fn at(h: &Home, n: &str) -> [f64; 2] {
+    h.nodes.iter().find(|(id, _)| *id == n).unwrap().1
 }
 
-/// Inner corners, unshifted.
-fn inner(c: &str) -> P {
-    let (a_n, a_s) = (Y_AN + T_EXT / 2.0, Y_CORR - T_HALL / 2.0);
-    let (a_e, b_w) = (X_PART - T_INT / 2.0, X_PART + T_INT / 2.0);
-    let (b_n, east, c_n, c_s) = (
-        Y_BN + T_EXT / 2.0,
-        X_E - T_EXT / 2.0,
-        Y_CORR + T_HALL / 2.0,
-        Y_S - T_EXT / 2.0,
-    );
-    match c {
-        "A_nw" => west_inner(a_n),
-        "A_ne" => [a_e, a_n],
-        "A_se" => [a_e, a_s],
-        "A_sw" => west_inner(a_s),
-        "B_nw" => [b_w, b_n],
-        "B_ne" => [east, b_n],
-        "B_se" => [east, a_s],
-        "B_sw" => [b_w, a_s],
-        "B_wb" => [b_w, Y_AN - T_EXT / 2.0],
-        "C_nw" => west_inner(c_n),
-        "C_ne" => [east, c_n],
-        "C_se" => [east, c_s],
-        "C_sw" => west_inner(c_s),
-        _ => unreachable!("{c}"),
-    }
+fn half(h: &Home, a: &str, b: &str) -> f64 {
+    let (_, _, t) = h
+        .walls
+        .iter()
+        .find(|(_, n, _)| (n[0] == a && n[1] == b) || (n[0] == b && n[1] == a))
+        .unwrap_or_else(|| panic!("no wall {a}-{b}"));
+    t.map_or(0.0, |t| h.params.iter().find(|p| p.0 == t).unwrap().1 / 2.0)
 }
 
-/// The centreline vertex each corner belongs to, unshifted.
-fn centre(c: &str) -> P {
-    match c {
-        "A_nw" => west_centre(Y_AN),
-        "A_ne" | "B_wb" => [X_PART, Y_AN],
-        "A_se" | "B_sw" => [X_PART, Y_CORR],
-        "A_sw" | "C_nw" => west_centre(Y_CORR),
-        "B_nw" => [X_PART + T_INT / 2.0 - T_EXT / 2.0, Y_BN],
-        "B_ne" => [X_E, Y_BN],
-        "B_se" | "C_ne" => [X_E, Y_CORR],
-        "C_se" => [X_E, Y_S],
-        "C_sw" => west_centre(Y_S),
-        _ => unreachable!("{c}"),
-    }
-}
-
-fn shift(p: P) -> P {
-    let o = inner(ORIGIN);
-    [p[0] - o[0], p[1] - o[1]]
-}
-
-fn corner(c: &str) -> P {
-    shift(inner(c))
-}
-
-fn face(f: &str) -> (P, P) {
-    let (_, a, b, ..) = FACES.iter().find(|x| x.0 == f).unwrap();
-    (corner(a), corner(b))
-}
-
-fn length(f: &str) -> f64 {
-    let (a, b) = face(f);
-    (b[0] - a[0]).hypot(b[1] - a[1])
-}
-
-/// Perpendicular distance from a face's line to a point.
-fn distance(f: &str, q: P) -> f64 {
-    let (a, b) = face(f);
-    let (d, l) = ([b[0] - a[0], b[1] - a[1]], (b[0] - a[0]).hypot(b[1] - a[1]));
-    ((q[0] - a[0]) * d[1] - (q[1] - a[1]) * d[0]).abs() / l
-}
-
-fn midpoint(f: &str) -> P {
-    let (a, b) = face(f);
-    [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0]
-}
-
-/// The slant of the west faces, radians, modulo pi.
-fn alpha() -> f64 {
-    let (a, b) = face("A_w");
-    (b[1] - a[1]).atan2(b[0] - a[0])
-}
-
-fn to_map(p: P) -> P {
-    let [phi, tx, ty, s] = MAP;
-    let (sn, c) = phi.sin_cos();
-    let w = [(p[0] - tx) / s, (p[1] - ty) / s];
-    [c * w[0] + sn * w[1], -sn * w[0] + c * w[1]]
-}
-
-struct Rng(u64);
-
-impl Rng {
-    fn uniform(&mut self) -> f64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^= z >> 31;
-        ((z >> 11) as f64 + 0.5) / (1u64 << 53) as f64
-    }
-
-    fn normal(&mut self) -> f64 {
-        let (u, v) = (self.uniform(), self.uniform());
-        (-2.0 * u.ln()).sqrt() * (std::f64::consts::TAU * v).cos()
-    }
-}
-
-struct Survey {
-    plan_image: bool,
-    /// Sigma of the origin and of every constraint. The truth meets them exactly, so a noisy
-    /// survey holds them near-exact.
-    constraint_sigma: Option<f64>,
-}
-
-fn measurements(s: &Survey, mut rng: Option<&mut Rng>) -> Measurements {
-    let mut noise = |sigma: f64| rng.as_mut().map_or(0.0, |r| sigma * r.normal());
-
-    let mut constraints = Vec::new();
-    let mut relation = |v: Value| {
-        let mut v = v;
-        v["basis"] = json!("observed");
-        v["source"] = json!("site");
-        constraints.push(v);
+/// Where the room-side faces of a room's two walls at a node meet; the node moved onto the faces
+/// by the mean half thickness where the walls are in line.
+fn corner(h: &Home, loop_: &[&str], k: usize) -> [f64; 2] {
+    let len = loop_.len();
+    let pts: Vec<[f64; 2]> = loop_.iter().map(|n| at(h, n)).collect();
+    let area2: f64 = (0..len)
+        .map(|i| {
+            let (p, q) = (pts[i], pts[(i + 1) % len]);
+            p[0] * q[1] - q[0] * p[1]
+        })
+        .sum();
+    let s = area2.signum();
+    let normal = |p: [f64; 2], q: [f64; 2]| {
+        let (dx, dy) = (q[0] - p[0], q[1] - p[1]);
+        let l = dx.hypot(dy);
+        [-dy / l * s, dx / l * s]
     };
-    for f in ["A_n", "A_s", "B_n", "B_s", "C_n", "C_s"] {
-        relation(json!({"kind": "horizontal", "face": f}));
-    }
-    for f in ["A_e", "B_e", "B_w1", "B_w2", "C_e"] {
-        relation(json!({"kind": "vertical", "face": f}));
-    }
-    for f in ["A_w", "C_w"] {
-        relation(json!({"kind": "angle", "face": f, "param": "alpha"}));
-    }
-    for pair in [["A_s", "B_s"], ["B_e", "C_e"], ["A_w", "C_w"]] {
-        relation(json!({"kind": "collinear", "faces": pair}));
-    }
-    for (pair, t) in [
-        (["A_e", "B_w2"], "t_int"),
-        (["A_s", "C_n"], "t_hall"),
-        (["B_s", "C_n"], "t_hall"),
-    ] {
-        relation(json!({"kind": "parallel_offset", "faces": pair, "thickness": t}));
-    }
-    relation(json!({"kind": "point_on_face", "point": "B_wb", "face": "A_n", "offset": "t_ext"}));
+    let (prev, node, next) = (loop_[(k + len - 1) % len], loop_[k], loop_[(k + 1) % len]);
+    let m1 = normal(at(h, prev), at(h, node));
+    let m2 = normal(at(h, node), at(h, next));
+    let (h1, h2) = (half(h, prev, node), half(h, node, next));
+    let det = m1[0] * m2[1] - m1[1] * m2[0];
+    let p = at(h, node);
+    let v = if det.abs() < 1e-9 {
+        let hm = (h1 + h2) / 2.0;
+        [hm * m1[0], hm * m1[1]]
+    } else {
+        [
+            (h1 * m2[1] - h2 * m1[1]) / det,
+            (h2 * m1[0] - h1 * m2[0]) / det,
+        ]
+    };
+    [p[0] + v[0], p[1] + v[1]]
+}
 
-    let mut dimensions = Vec::new();
-    for f in ["A_n", "A_e", "B_n", "B_e", "B_w1", "C_e", "C_s"] {
-        dimensions.push(json!({
-            "kind": "length", "face": f, "value": length(f) + noise(TAPE), "sigma": TAPE, "source": "tape"
-        }));
-    }
-    // Every tape runs inside one room: across the corridor, and square from a face to a corner.
-    dimensions.push(json!({
-        "kind": "distance", "from": "C_n", "to": "C_s",
-        "value": distance("C_n", midpoint("C_s")) + noise(TAPE), "sigma": TAPE, "source": "tape"
-    }));
-    for (from, to) in [("A_e", "A_nw"), ("B_s", "B_wb")] {
-        dimensions.push(json!({
-            "kind": "distance", "from": from, "to": to,
-            "value": distance(from, corner(to)) + noise(TAPE), "sigma": TAPE, "source": "tape"
-        }));
-    }
-    let (p, q) = (corner("C_nw"), corner("C_se"));
-    dimensions.push(json!({
-        "kind": "between", "a": "C_nw", "b": "C_se",
-        "value": (q[0] - p[0]).hypot(q[1] - p[1]) + noise(TAPE), "sigma": TAPE, "source": "tape"
-    }));
+/// A corner: room and node.
+type Span = (&'static str, &'static str);
 
-    let mut segments = Vec::new();
-    for (f, ..) in FACES.iter().filter(|x| x.0 != "B_w1") {
-        let (a, b) = face(f);
-        let (ma, mb) = (to_map(a), to_map(b));
-        let l = (mb[0] - ma[0]).hypot(mb[1] - ma[1]);
-        let n = [-(mb[1] - ma[1]) / l, (mb[0] - ma[0]) / l];
-        let (ea, eb) = (noise(LIDAR) / MAP[3], noise(LIDAR) / MAP[3]);
-        segments.push(json!({
-            "face": f,
-            "a": [ma[0] + ea * n[0], ma[1] + ea * n[1]],
-            "b": [mb[0] + eb * n[0], mb[1] + eb * n[1]],
-        }));
-    }
-    let o = to_map([0.0, 0.0]);
-    let mut references = json!({
-        "map": {
-            "kind": "occupancy_map", "image": "map.png", "resolution": 0.05, "sigma": LIDAR,
-            "initial": {"rotation_deg": 0.0, "scale": 1.0, "origin_at": [o[0] + 0.3, o[1] - 0.2]},
-            "segments": segments
+/// Every pair of corners that a tape spans: within a room, or across a wall at a shared node.
+fn spans(h: &Home) -> Vec<(Span, Span, f64)> {
+    let mut corners = Vec::new();
+    for (r, _, l) in &h.rooms {
+        for (k, n) in l.iter().enumerate() {
+            corners.push((*r, *n, corner(h, l, k)));
         }
-    });
-    if s.plan_image {
-        let px = 100.0;
-        let picks: serde_json::Map<String, Value> = ROOMS
-            .iter()
-            .flat_map(|(_, cs)| cs.iter())
-            .filter(|c| **c != "B_wb")
-            .map(|c| {
-                let p = corner(c);
-                (c.to_string(), json!([500.0 + px * p[0], 300.0 + px * p[1]]))
-            })
-            .collect();
-        references["plan"] = json!({
-            "kind": "plan_image", "image": "plan.png", "sigma": 0.12,
-            "scale": [
-                {"axis": "x", "from": "B_nw", "to": "B_ne", "m": length("B_n")},
-                {"axis": "y", "from": "B_ne", "to": "B_se", "m": length("B_e")}
-            ],
-            "origin": {"corner": ORIGIN},
-            "corners": picks
-        });
     }
-
-    let prior = |v: f64, sigma: f64, source: &str, noise: &mut dyn FnMut(f64) -> f64| json!({"prior": v + noise(sigma), "sigma": sigma, "source": source});
-    let parameters = json!({
-        "t_ext": prior(T_EXT, 0.01, "tape", &mut noise),
-        "t_int": prior(T_INT, 0.005, "tape", &mut noise),
-        "t_hall": prior(T_HALL, 0.05, "assumed", &mut noise),
-        "alpha": {"unit": "deg", "initial": 75.0, "source": "site"},
-        "ceiling": {"prior": 2.4, "sigma": 0.01, "source": "tape"}
-    });
-
-    let sketch: serde_json::Map<String, Value> = ROOMS
-        .iter()
-        .flat_map(|(_, cs)| cs.iter())
-        .map(|c| (c.to_string(), json!(shift(centre(c)))))
-        .collect();
-    let rooms: serde_json::Map<String, Value> = ROOMS
-        .iter()
-        .map(|(id, cs)| {
-            (
-                id.to_string(),
-                json!({"name": id.to_uppercase(), "floor": "main", "kind": "indoor", "area_id": null, "corners": cs}),
-            )
-        })
-        .collect();
-    let faces: serde_json::Map<String, Value> = FACES
-        .iter()
-        .map(|(f, a, b, room, t, kind)| {
-            (
-                f.to_string(),
-                json!({"from": a, "to": b, "room": room, "thickness": t, "kind": kind}),
-            )
-        })
-        .collect();
-    let mut settings = json!({"complete_sigma": 0.05});
-    let mut floors = json!({
-        "main": {"name": "Main floor", "elevation": 0.0, "height": "ceiling", "origin": {"corner": ORIGIN}}
-    });
-    if let Some(cs) = s.constraint_sigma {
-        floors["main"]["origin"]["sigma"] = json!(cs);
-        settings["sigma"] = json!({"direction": cs, "offset": cs, "tape": TAPE});
-    }
-    let v = json!({
-        "units": "m", "settings": settings, "sources": {
-            "tape": {"kind": "tape"}, "site": {"kind": "site"}, "assumed": {"kind": "assumed"}
-        },
-        "parameters": parameters, "floors": floors, "sketch": sketch,
-        "rooms": rooms, "faces": faces, "constraints": constraints, "dimensions": dimensions,
-        "references": references
-    });
-    Measurements::from_json(&v.to_string()).unwrap()
-}
-
-fn wrap(a: f64) -> f64 {
-    let pi = std::f64::consts::PI;
-    (a + pi / 2.0).rem_euclid(pi) - pi / 2.0
-}
-
-/// Solved value minus truth, and the solver's sigma, for every face length and parameter.
-fn errors(sol: &Solution) -> Vec<(String, f64, f64)> {
     let mut out = Vec::new();
-    for (f, ..) in FACES {
-        let (len, g) = sol.face_length(f).unwrap();
-        out.push((f.to_string(), len - length(f), sol.sigma(&g)));
-    }
-    for (name, truth) in [
-        ("t_ext", T_EXT),
-        ("t_int", T_INT),
-        ("t_hall", T_HALL),
-        ("alpha", alpha()),
-    ] {
-        let (v, col) = sol.param(name).unwrap();
-        let col = col.unwrap();
-        let d = if name == "alpha" {
-            wrap(v - truth)
-        } else {
-            v - truth
-        };
-        out.push((name.to_string(), d, sol.cov[(col, col)].sqrt()));
+    for i in 0..corners.len() {
+        for j in i + 1..corners.len() {
+            let (a, b) = (corners[i], corners[j]);
+            if a.0 != b.0 && a.1 != b.1 {
+                continue;
+            }
+            let d = (a.2[0] - b.2[0]).hypot(a.2[1] - b.2[1]);
+            if d > 0.01 {
+                out.push(((a.0, a.1), (b.0, b.1), d));
+            }
+        }
     }
     out
 }
 
-#[test]
-fn exact_readings_recover_the_plan_from_centreline_sketch() {
-    let m = measurements(
-        &Survey {
-            plan_image: true,
-            constraint_sigma: None,
-        },
-        None,
-    );
-    let sol = solve(&m).unwrap();
-    let f = fit(&m, &sol);
-    assert!(f.ok && f.cost < 1e-12, "{f:?}");
-
-    for (_, cs) in ROOMS {
-        for c in cs {
-            let (p, q) = (sol.corner(c).unwrap(), corner(c));
-            let d = (p[0] - q[0]).hypot(p[1] - q[1]);
-            assert!(d < 1e-6, "corner {c} is {d} m from the truth");
-        }
-    }
-    for (name, d, _) in errors(&sol) {
-        assert!(d.abs() < 1e-6, "{name} differs from the truth by {d}");
-    }
-    let phi = sol.map_transform("map").unwrap();
-    assert!((phi[0] - MAP[0]).abs() < 1e-6 && (phi[3] - MAP[3]).abs() < 1e-6);
-
-    // Corners either side of a wall resolve to one centreline vertex.
-    let (t_int, t_hall) = (
-        sol.param("t_int").unwrap().0,
-        sol.param("t_hall").unwrap().0,
-    );
-    let (a_se, b_sw) = (sol.corner("A_se").unwrap(), sol.corner("B_sw").unwrap());
-    let v = shift(centre("A_se"));
-    for (p, dx) in [(a_se, t_int / 2.0), (b_sw, -t_int / 2.0)] {
-        let d = (p[0] + dx - v[0]).hypot(p[1] + t_hall / 2.0 - v[1]);
-        assert!(d < 1e-6, "centreline vertex off by {d}");
-    }
-
-    let out = plan::plan_json(&m, &sol);
-    for (k, r) in out["solve"]["residuals"].as_object().unwrap() {
-        assert!(r.as_f64().unwrap().abs() < 1e-6, "tape residual {k} is {r}");
-    }
-    for (id, cs) in ROOMS {
-        let poly: Vec<P> = cs.iter().map(|c| corner(c)).collect();
-        let want = plan::polygon_area(&poly);
-        let got = out["floors"][0]["rooms"][id]["area"].as_f64().unwrap();
-        assert!(
-            (got - want).abs() < 1e-6,
-            "area of {id}: {got} against {want}"
-        );
-    }
-}
-
-/// The graph's nodes are the true centreline vertices, and its walls the true centreline walls.
-/// B's west face steps from the exterior wall (`B_w1`) to the partition (`B_w2`) at `B_wb`, which
-/// lies on A's north outer face: B's centreline steps along A's north centreline, so A's north wall
-/// splits where B's west wall meets it and carries a stub east to the partition.
-#[test]
-fn exact_readings_give_the_true_centreline_graph() {
-    let m = measurements(
-        &Survey {
-            plan_image: true,
-            constraint_sigma: None,
-        },
-        None,
-    );
-    let sol = solve(&m).unwrap();
-    let g = graph::build(&m, &sol, "main");
-
-    let b_w1 = X_PART + T_INT / 2.0 - T_EXT / 2.0;
-    let truth: [(&str, P); 10] = [
-        ("A_nw", west_centre(Y_AN)),
-        ("K", [b_w1, Y_AN]),
-        ("A_ne", [X_PART, Y_AN]),
-        ("A_se", [X_PART, Y_CORR]),
-        ("A_sw", west_centre(Y_CORR)),
-        ("B_nw", [b_w1, Y_BN]),
-        ("B_ne", [X_E, Y_BN]),
-        ("B_se", [X_E, Y_CORR]),
-        ("C_se", [X_E, Y_S]),
-        ("C_sw", west_centre(Y_S)),
-    ];
-    assert_eq!(g.nodes.len(), truth.len(), "{:?}", g.nodes);
-    let node = |name: &str| -> String {
-        let p = shift(truth.iter().find(|t| t.0 == name).unwrap().1);
-        let (id, q) = g
-            .nodes
-            .iter()
-            .min_by(|a, b| {
-                let da = (a.1[0] - p[0]).hypot(a.1[1] - p[1]);
-                let db = (b.1[0] - p[0]).hypot(b.1[1] - p[1]);
-                da.total_cmp(&db)
-            })
-            .unwrap();
-        let d = (q[0] - p[0]).hypot(q[1] - p[1]);
-        assert!(d < 1e-6, "node {name} is {d} m from the truth");
-        id.clone()
-    };
-
-    let want = [
-        ("A_n", "A_nw", "K", T_EXT, "exterior"),
-        ("A_n_2", "K", "A_ne", T_EXT, "exterior"),
-        ("A_e__B_w2", "A_ne", "A_se", T_INT, "interior"),
-        ("A_s__C_n", "A_se", "A_sw", T_HALL, "interior"),
-        ("A_w", "A_sw", "A_nw", T_EXT, "exterior"),
-        ("B_n", "B_nw", "B_ne", T_EXT, "exterior"),
-        ("B_e", "B_ne", "B_se", T_EXT, "exterior"),
-        ("B_s__C_n", "B_se", "A_se", T_HALL, "interior"),
-        ("B_w1", "K", "B_nw", T_EXT, "exterior"),
-        ("C_e", "B_se", "C_se", T_EXT, "exterior"),
-        ("C_s", "C_se", "C_sw", T_EXT, "exterior"),
-        ("C_w", "C_sw", "A_sw", T_EXT, "exterior"),
-    ];
-    assert_eq!(g.walls.len(), want.len(), "{:?}", g.walls.keys());
-    for (id, a, b, t, kind) in want {
-        let w = g.walls.get(id).unwrap_or_else(|| panic!("no wall {id}"));
-        let (a, b) = (node(a), node(b));
-        assert!(
-            (w.a == a && w.b == b) || (w.a == b && w.b == a),
-            "wall {id} joins {} and {}, not {a} and {b}",
-            w.a,
-            w.b
-        );
-        assert!(
-            (w.thickness - t).abs() < 1e-6,
-            "wall {id} is {} thick",
-            w.thickness
-        );
-        assert_eq!(serde_json::to_value(w.kind).unwrap(), kind, "wall {id}");
-    }
-    let ring: Vec<String> = ["B_nw", "B_ne", "B_se", "A_se", "A_ne", "K"]
+/// The home as measurements.json, with every reading drawn by `noise(sigma)`.
+fn measurements(h: &Home, sigma: f64, noise: &mut dyn FnMut(f64) -> f64) -> String {
+    let nudge = [[0.03, -0.02], [-0.02, 0.025], [0.015, 0.03], [-0.03, -0.01]];
+    let nodes: Map<String, Value> = h
+        .nodes
         .iter()
-        .map(|n| node(n))
+        .enumerate()
+        .map(|(i, (id, p))| {
+            let d = if i == 0 { [-p[0], -p[1]] } else { nudge[i % 4] };
+            (id.to_string(), json!({"at": [p[0] + d[0], p[1] + d[1]]}))
+        })
         .collect();
-    assert_eq!(g.rooms["b"], ring);
+    let walls: Map<String, Value> = h
+        .walls
+        .iter()
+        .map(|(id, n, t)| {
+            let v = match t {
+                Some(t) => json!({"nodes": n, "thickness": t}),
+                None => json!({"nodes": n, "kind": "virtual"}),
+            };
+            (id.to_string(), v)
+        })
+        .collect();
+    let mut params: Map<String, Value> = h
+        .params
+        .iter()
+        .map(|(id, v, read)| {
+            let p = if *read {
+                json!({"value": v + noise(sigma), "source": "tape"})
+            } else {
+                json!({"initial": v + 0.05})
+            };
+            (id.to_string(), p)
+        })
+        .collect();
+    for (id, deg) in &h.angles {
+        params.insert(id.to_string(), json!({"unit": "deg", "initial": deg + 3.0}));
+    }
+    params.insert("height".into(), json!({"value": 2.4, "source": "tape"}));
+    let rooms: Map<String, Value> = h
+        .rooms
+        .iter()
+        .map(|(id, outdoor, l)| {
+            let kind = if *outdoor { "outdoor" } else { "indoor" };
+            (
+                id.to_string(),
+                json!({"name": id, "kind": kind, "nodes": l}),
+            )
+        })
+        .collect();
+    let dims: Map<String, Value> = spans(h)
+        .into_iter()
+        .enumerate()
+        .map(|(i, (a, b, d))| {
+            let v = json!({"from": {"room": a.0, "node": a.1}, "to": {"room": b.0, "node": b.1},
+                           "value": d + noise(sigma), "source": "tape"});
+            (format!("d{i}"), v)
+        })
+        .collect();
+    json!({
+        "name": "synthetic", "origin": h.nodes[0].0,
+        "settings": {"complete_sigma": 0.05, "constraint_sigma": 0.002},
+        "sources": {"tape": {"kind": "tape", "sigma": sigma}, "site": {"kind": "site"}},
+        "parameters": params,
+        "floors": {"ground": {"name": "G", "elevation": 0, "height": "height",
+                              "nodes": nodes, "walls": walls, "rooms": rooms, "openings": h.openings}},
+        "constraints": h.constraints,
+        "dimensions": dims,
+    })
+    .to_string()
 }
 
-/// Mean and standard deviation, over noisy surveys, of each error in units of the solver's sigma.
-fn calibration(trials: usize) -> Vec<(String, f64, f64)> {
-    let survey = Survey {
-        plan_image: false,
-        constraint_sigma: Some(1e-6),
-    };
-    let mut rng = Rng(764);
-    let mut z: Vec<(String, Vec<f64>)> = Vec::new();
-    for _ in 0..trials {
-        let m = measurements(&survey, Some(&mut rng));
+fn site(v: Value) -> Value {
+    let mut v = v;
+    v["source"] = json!("site");
+    v
+}
+
+/// Two rooms side by side, sharing one wall.
+fn rectangles() -> Home {
+    Home {
+        nodes: vec![
+            ("a", [0.0, 0.0]),
+            ("b", [3.0, 0.0]),
+            ("c", [5.5, 0.0]),
+            ("d", [5.5, -4.0]),
+            ("e", [3.0, -4.0]),
+            ("f", [0.0, -4.0]),
+        ],
+        walls: vec![
+            ("ab", ["a", "b"], Some("ext")),
+            ("bc", ["b", "c"], Some("ext")),
+            ("cd", ["c", "d"], Some("ext")),
+            ("de", ["d", "e"], Some("ext")),
+            ("ef", ["e", "f"], Some("ext")),
+            ("fa", ["f", "a"], Some("ext")),
+            ("be", ["b", "e"], Some("int")),
+        ],
+        params: vec![("ext", 0.35, true), ("int", 0.12, false)],
+        rooms: vec![
+            ("west", false, vec!["a", "b", "e", "f"]),
+            ("east", false, vec!["b", "c", "d", "e"]),
+        ],
+        constraints: vec![site(json!({"kind": "horizontal", "wall": "ab"}))],
+        angles: vec![],
+        openings: json!({}),
+    }
+}
+
+/// A partition ending on a spine wall that splits there into two walls held collinear: the
+/// T-junction.
+fn tee() -> Home {
+    Home {
+        nodes: vec![
+            ("a", [0.0, 0.0]),
+            ("b", [4.0, 0.0]),
+            ("c", [7.0, 0.0]),
+            ("d", [7.0, -4.0]),
+            ("e", [7.0, -6.0]),
+            ("f", [0.0, -6.0]),
+            ("g", [0.0, -4.0]),
+            ("m", [4.0, -4.0]),
+        ],
+        walls: vec![
+            ("ab", ["a", "b"], Some("ext")),
+            ("bc", ["b", "c"], Some("ext")),
+            ("cd", ["c", "d"], Some("ext")),
+            ("de", ["d", "e"], Some("ext")),
+            ("ef", ["e", "f"], Some("ext")),
+            ("fg", ["f", "g"], Some("ext")),
+            ("ga", ["g", "a"], Some("ext")),
+            ("bm", ["b", "m"], Some("int")),
+            ("gm", ["g", "m"], Some("spine")),
+            ("md", ["m", "d"], Some("spine")),
+        ],
+        params: vec![
+            ("ext", 0.3, true),
+            ("int", 0.1, false),
+            ("spine", 0.15, false),
+        ],
+        rooms: vec![
+            ("r1", false, vec!["a", "b", "m", "g"]),
+            ("r2", false, vec!["b", "c", "d", "m"]),
+            ("r3", false, vec!["g", "m", "d", "e", "f"]),
+        ],
+        constraints: vec![
+            site(json!({"kind": "horizontal", "wall": "ab"})),
+            site(json!({"kind": "collinear", "walls": ["gm", "md"]})),
+            site(json!({"kind": "collinear", "walls": ["ab", "bc"]})),
+            site(json!({"kind": "collinear", "walls": ["cd", "de"]})),
+        ],
+        angles: vec![],
+        openings: json!({}),
+    }
+}
+
+/// A room with one wall at a measured angle: the west wall, walked from `d` to `a`, runs at 106
+/// degrees from plan x.
+fn angled() -> Home {
+    let deg: f64 = 106.0;
+    let (dx, dy) = (-3.5 / deg.to_radians().tan(), 3.5);
+    Home {
+        nodes: vec![
+            ("a", [0.0, 0.0]),
+            ("b", [5.0, 0.0]),
+            ("c", [5.0, -3.5]),
+            ("d", [dx, -dy]),
+        ],
+        walls: vec![
+            ("ab", ["a", "b"], Some("ext")),
+            ("bc", ["b", "c"], Some("ext")),
+            ("cd", ["c", "d"], Some("ext")),
+            ("da", ["d", "a"], Some("ext")),
+        ],
+        params: vec![("ext", 0.25, true)],
+        rooms: vec![("r", false, vec!["a", "b", "c", "d"])],
+        constraints: vec![
+            site(json!({"kind": "horizontal", "wall": "ab"})),
+            site(json!({"kind": "angle", "wall": "da", "parameter": "slant"})),
+        ],
+        angles: vec![("slant", deg)],
+        openings: json!({}),
+    }
+}
+
+/// A room whose east side is two walls of different thickness held flush, each ending at its own
+/// node on the wall that crosses them; an outdoor room closed by virtual walls; openings.
+fn flush_outdoor() -> Home {
+    Home {
+        nodes: vec![
+            ("a", [0.0, 0.0]),
+            ("b", [4.0, 0.0]),
+            ("e1", [4.0, -1.0]),
+            ("e2", [3.9, -1.0]),
+            ("c", [3.9, -3.0]),
+            ("d", [0.0, -3.0]),
+            ("f", [6.0, -1.0]),
+            ("g", [6.0, -3.0]),
+            ("h", [6.0, 0.0]),
+        ],
+        walls: vec![
+            ("ab", ["a", "b"], Some("t1")),
+            ("be1", ["b", "e1"], Some("t1")),
+            ("e1e2", ["e1", "e2"], Some("t1")),
+            ("e2c", ["e2", "c"], Some("t2")),
+            ("cd", ["c", "d"], Some("t1")),
+            ("da", ["d", "a"], Some("t1")),
+            ("e1f", ["e1", "f"], Some("t1")),
+            ("fg", ["f", "g"], Some("t1")),
+            ("gc", ["g", "c"], Some("t1")),
+            ("bh", ["b", "h"], None),
+            ("hf", ["h", "f"], None),
+        ],
+        params: vec![("t1", 0.3, true), ("t2", 0.1, false)],
+        rooms: vec![
+            ("r1", false, vec!["a", "b", "e1", "e2", "c", "d"]),
+            ("r2", false, vec!["e2", "e1", "f", "g", "c"]),
+            ("r3", true, vec!["b", "h", "f", "e1"]),
+        ],
+        constraints: vec![
+            site(json!({"kind": "horizontal", "wall": "ab"})),
+            site(json!({"kind": "vertical", "wall": "be1"})),
+            site(json!({"kind": "collinear", "walls": ["e1f", "e1e2"]})),
+            site(json!({"kind": "collinear", "walls": ["cd", "gc"]})),
+            site(
+                json!({"kind": "flush", "faces": [{"room": "r1", "wall": "be1"},
+                                                    {"room": "r1", "wall": "e2c"}]}),
+            ),
+        ],
+        angles: vec![],
+        openings: json!({
+            "win": {"wall": "ab", "kind": "window", "from": {"room": "r1", "node": "a"},
+                    "offset": {"value": 1.0, "source": "tape"}, "width": {"value": 1.2, "source": "tape"},
+                    "height": {"value": 1.1, "source": "tape"}, "sill": {"value": 0.9, "source": "tape"}},
+            "door": {"wall": "e2c", "kind": "door", "from": {"room": "r1", "node": "e2"},
+                     "offset": {"value": 0.4, "source": "tape"}, "width": {"value": 0.8, "source": "tape"},
+                     "height": {"parameter": "height"}, "leaves": 1, "motion": "hinged",
+                     "into": "r2", "hinge": "c"}
+        }),
+    }
+}
+
+fn homes() -> Vec<(&'static str, Home)> {
+    vec![
+        ("rectangles", rectangles()),
+        ("tee", tee()),
+        ("angled", angled()),
+        ("flush_outdoor", flush_outdoor()),
+    ]
+}
+
+#[test]
+fn exact_readings_recover_the_truth() {
+    for (name, h) in homes() {
+        let m = Measurements::from_json(&measurements(&h, 0.001, &mut |_| 0.0))
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
         let sol = solve(&m).unwrap();
-        for (i, (name, d, s)) in errors(&sol).into_iter().enumerate() {
-            if z.len() <= i {
-                z.push((name, Vec::new()));
-            }
-            z[i].1.push(d / s);
+        for (id, p) in &h.nodes {
+            let (x, _) = sol.node(id).unwrap();
+            let err = (x[0] - p[0]).hypot(x[1] - p[1]);
+            assert!(err < 1e-6, "{name}: node {id} off by {err:e}");
+        }
+        for (id, v, _) in &h.params {
+            let (x, _) = plan::parameter(&m, &sol, id).unwrap();
+            assert!((x - v).abs() < 1e-6, "{name}: {id} = {x}, true {v}");
+        }
+        // An angle error moves the far end of a 5 m wall by its error in radians times 5 m.
+        for (id, deg) in &h.angles {
+            let (x, _) = plan::parameter(&m, &sol, id).unwrap();
+            let moved = (x - deg).to_radians().abs() * 5.0;
+            assert!(moved < 1e-6, "{name}: {id} = {x}, true {deg}");
         }
     }
-    z.into_iter()
-        .map(|(name, v)| {
-            let n = v.len() as f64;
-            let mean = v.iter().sum::<f64>() / n;
-            let sd = (v.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / (n - 1.0)).sqrt();
-            (name, mean, sd)
-        })
-        .collect()
+}
+
+/// Standard normal draws by Box-Muller.
+fn gaussian(rng: &mut SmallRng) -> f64 {
+    let u: f64 = rng.random_range(f64::EPSILON..1.0);
+    let v: f64 = rng.random();
+    (-2.0 * u.ln()).sqrt() * (std::f64::consts::TAU * v).cos()
 }
 
 #[test]
-fn noisy_readings_give_unbiased_errors_at_the_reported_sigma() {
-    for (name, mean, sd) in calibration(400) {
-        assert!(mean.abs() < 0.25, "{name}: mean error {mean:.2} sigma");
-        assert!(
-            (0.85..1.15).contains(&sd),
-            "{name}: errors spread {sd:.2} sigma"
-        );
+fn noisy_readings_land_within_three_sigma() {
+    let mut rng = SmallRng::seed_from_u64(20261208);
+    for (name, h) in homes() {
+        for _ in 0..5 {
+            let text = measurements(&h, 0.01, &mut |s| s * gaussian(&mut rng));
+            let m = Measurements::from_json(&text).unwrap();
+            let sol = solve(&m).unwrap();
+            for (id, p) in &h.nodes {
+                let (x, sigma) = sol.node(id).unwrap();
+                let err = (x[0] - p[0]).hypot(x[1] - p[1]);
+                assert!(
+                    err <= 3.0 * sigma + 1e-9,
+                    "{name}: node {id} off by {err} at sigma {sigma}"
+                );
+            }
+            for (id, v, _) in &h.params {
+                let (x, s) = plan::parameter(&m, &sol, id).unwrap();
+                let s = s.unwrap();
+                assert!(
+                    (x - v).abs() <= 3.0 * s,
+                    "{name}: {id} = {x} ± {s}, true {v}"
+                );
+            }
+        }
     }
 }
 
 #[test]
-fn a_taped_distance_is_one_residual() {
-    let m = measurements(
-        &Survey {
-            plan_image: false,
-            constraint_sigma: None,
-        },
-        None,
-    );
+fn openings_carry_their_readings_into_the_plan() {
+    let h = flush_outdoor();
+    let m = Measurements::from_json(&measurements(&h, 0.001, &mut |_| 0.0)).unwrap();
     let sol = solve(&m).unwrap();
-    for (i, d) in m.dimensions.iter().enumerate() {
-        let n = sol
-            .residual_origins()
-            .filter(|(o, _)| matches!(o, ResidualOrigin::Dimension(j) if *j == i))
-            .count();
-        assert_eq!(n, 1, "dimension {i} ({:?}) fits as {n} residuals", d.target);
-    }
+    let out = plan::plan_json(&m, &sol);
+    let openings = &out["floors"]["ground"]["openings"];
+    assert_eq!(openings["win"]["sill"]["value"], json!(0.9));
+    assert_eq!(openings["win"]["sill"]["evidence"], json!(["tape"]));
+    assert!(openings["win"].get("leaves").is_none());
+    assert_eq!(openings["door"]["height"]["value"], json!(2.4));
+    assert_eq!(openings["door"]["into"], json!("r2"));
+    assert_eq!(
+        openings["door"]["from"],
+        json!({"room": "r1", "node": "e2"})
+    );
+}
+
+#[test]
+fn the_outdoor_room_is_bounded_by_outer_faces_and_virtual_lines() {
+    let h = flush_outdoor();
+    let m = Measurements::from_json(&measurements(&h, 0.001, &mut |_| 0.0)).unwrap();
+    let sol = solve(&m).unwrap();
+    let area = plan::polygon_area(&sol.inner("r3").unwrap());
+    assert!((area - (6.0 - 4.15) * 0.85).abs() < 1e-6, "{area}");
 }

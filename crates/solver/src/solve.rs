@@ -2,8 +2,9 @@
 
 use nalgebra::{DMatrix, DVector};
 
-use crate::model::Measurements;
-use crate::problem::{Jac, PVal, Problem, ResidualOrigin, SolveOptions};
+use crate::jet::Val;
+use crate::model::{Corner, FaceRef, Measurements, Transform};
+use crate::problem::{Jac, Problem, Quantity, ResidualOrigin, SolveOptions};
 use crate::Error;
 
 /// A solved plan: the unknowns at the optimum and their covariance.
@@ -125,23 +126,57 @@ fn levenberg_marquardt(prob: &Problem, mut x: Vec<f64>) -> (Vec<f64>, usize) {
     (x, iterations)
 }
 
-pub fn solve_with(m: &Measurements, opt: &SolveOptions) -> Result<Solution, Error> {
-    let prob = Problem::build(m, opt)?;
-    let (x, iterations) = levenberg_marquardt(&prob, prob.x0.clone());
+fn finish(prob: Problem, x0: Vec<f64>) -> Solution {
+    let (x, iterations) = levenberg_marquardt(&prob, x0);
     let mut r = Vec::new();
     let mut jac = Jac::default();
     prob.eval(&x, &mut r, Some(&mut jac));
     let (a, _) = normal_equations(&jac, &r, prob.n);
     let cov = covariance(a);
     let cost = dot(&r, &r);
-    Ok(Solution {
+    Solution {
         prob,
         x,
         cov,
         residuals: r,
         cost,
         iterations,
-    })
+    }
+}
+
+pub fn solve_with(m: &Measurements, opt: &SolveOptions) -> Result<Solution, Error> {
+    let prob = Problem::build(m, opt)?;
+    let x0 = prob.x0.clone();
+    Ok(finish(prob, x0))
+}
+
+/// Solves with `opt`, starting from `start`'s values of the unknowns both solves share.
+pub fn solve_from(
+    m: &Measurements,
+    opt: &SolveOptions,
+    start: &Solution,
+) -> Result<Solution, Error> {
+    let prob = Problem::build(m, opt)?;
+    let mut x0 = prob.x0.clone();
+    let pairs = |a: [Val; 2], b: [Val; 2]| a.into_iter().zip(b);
+    for (id, v) in &prob.geo.nodes {
+        for (to, from) in pairs(*v, start.prob.geo.nodes[id]) {
+            if let (Val::Var(i), Val::Var(j)) = (to, from) {
+                x0[i] = start.x[j];
+            }
+        }
+    }
+    for (id, v) in &prob.params {
+        if let (Val::Var(i), Some(Val::Var(j))) = (v, start.prob.params.get(id)) {
+            x0[*i] = start.x[*j];
+        }
+    }
+    for (id, &i) in &prob.transforms {
+        if let Some(&j) = start.prob.transforms.get(id) {
+            x0[i..i + 4].copy_from_slice(&start.x[j..j + 4]);
+        }
+    }
+    Ok(finish(prob, x0))
 }
 
 /// Solves with every piece of evidence on.
@@ -149,18 +184,14 @@ pub fn solve(m: &Measurements) -> Result<Solution, Error> {
     solve_with(m, &SolveOptions::default())
 }
 
+/// A solved scalar: its value and its standard deviation.
+#[derive(Debug, Clone, Copy)]
+pub struct Estimate {
+    pub value: f64,
+    pub sigma: f64,
+}
+
 impl Solution {
-    pub fn corner(&self, id: &str) -> Option<[f64; 2]> {
-        self.prob
-            .corners
-            .get(id)
-            .map(|&c| Problem::corner(&self.x, c))
-    }
-
-    pub fn corner_ids(&self) -> impl Iterator<Item = &String> {
-        self.prob.corners.keys()
-    }
-
     /// `g^T C g` for a gradient `g`.
     pub fn variance(&self, g: &[(usize, f64)]) -> f64 {
         let mut v = 0.0;
@@ -176,53 +207,80 @@ impl Solution {
         self.variance(g).sqrt()
     }
 
-    /// Length of a face and its gradient.
-    pub fn face_length(&self, face: &str) -> Option<(f64, Grad)> {
-        let fx = self.prob.faces.get(face)?;
-        let (pa, pb) = (
-            Problem::corner(&self.x, fx.a),
-            Problem::corner(&self.x, fx.b),
-        );
-        let d = [pb[0] - pa[0], pb[1] - pa[1]];
-        let l = d[0].hypot(d[1]);
-        let u = [d[0] / l, d[1] / l];
-        Some((
-            l,
-            vec![
-                (2 * fx.b, u[0]),
-                (2 * fx.b + 1, u[1]),
-                (2 * fx.a, -u[0]),
-                (2 * fx.a + 1, -u[1]),
-            ],
-        ))
+    fn estimate(&self, q: Quantity) -> (Estimate, Grad) {
+        let (value, g) = self.prob.quantity(&self.x, q);
+        let sigma = self.sigma(&g);
+        (Estimate { value, sigma }, g)
     }
 
-    /// Value of a parameter in solver units (metres, radians), and its column when it was
-    /// estimated.
-    pub fn param(&self, name: &str) -> Option<(f64, Option<usize>)> {
-        self.prob.params.get(name).map(|pv| match *pv {
-            PVal::Var(i) => (self.x[i], Some(i)),
-            PVal::Const(v) => (v, None),
+    /// A node's solved position, and the root-mean-square error of that position.
+    pub fn node(&self, id: &str) -> Option<([f64; 2], f64)> {
+        let n = self.prob.geo.nodes.get_index_of(id)?;
+        let v = self.prob.geo.nodes[n];
+        let at = [v[0].value(&self.x), v[1].value(&self.x)];
+        let var: f64 = v
+            .iter()
+            .map(|c| match c {
+                Val::Var(i) => self.cov[(*i, *i)].max(0.0),
+                Val::Const(_) => 0.0,
+            })
+            .sum();
+        Some((at, var.sqrt()))
+    }
+
+    pub fn corner(&self, c: &Corner) -> Option<[f64; 2]> {
+        let ix = self.prob.geo.corner_ix(c)?;
+        Some([
+            self.prob.value(&self.x, Quantity::Corner(ix, 0)),
+            self.prob.value(&self.x, Quantity::Corner(ix, 1)),
+        ])
+    }
+
+    /// The corners of a room in its node order.
+    pub fn inner(&self, room: &str) -> Option<Vec<[f64; 2]>> {
+        let r = self.prob.geo.rooms.get_index_of(room)?;
+        Some(
+            (0..self.prob.geo.rooms[r].nodes.len())
+                .map(|k| {
+                    [
+                        self.prob.value(&self.x, Quantity::Corner((r, k), 0)),
+                        self.prob.value(&self.x, Quantity::Corner((r, k), 1)),
+                    ]
+                })
+                .collect(),
+        )
+    }
+
+    /// The length of a room's side on a wall, and its gradient.
+    pub fn side(&self, face: &FaceRef) -> Option<(Estimate, Grad)> {
+        let (r, k) = self.prob.geo.face_ix(face)?;
+        Some(self.estimate(Quantity::Side(r, k)))
+    }
+
+    /// The distance between two corners, and its gradient.
+    pub fn distance(&self, a: &Corner, b: &Corner) -> Option<(Estimate, Grad)> {
+        let a = self.prob.geo.corner_ix(a)?;
+        let b = self.prob.geo.corner_ix(b)?;
+        Some(self.estimate(Quantity::Distance(a, b)))
+    }
+
+    /// A parameter's value in its own unit, and its column when it was estimated.
+    pub fn param(&self, m: &Measurements, id: &str) -> Option<(f64, Option<usize>)> {
+        let k = m.parameters.get(id)?.scale();
+        self.prob.params.get(id).map(|v| match *v {
+            Val::Var(i) => (self.x[i] / k, Some(i)),
+            Val::Const(c) => (c / k, None),
         })
     }
 
-    /// Map transform `[rotation, tx, ty, scale]` of an occupancy map.
-    pub fn map_transform(&self, id: &str) -> Option<[f64; 4]> {
-        self.prob
-            .maps
-            .get(id)
-            .map(|&c| [self.x[c], self.x[c + 1], self.x[c + 2], self.x[c + 3]])
-    }
-
-    pub fn normal_out(&self, face: &str) -> Option<[f64; 2]> {
-        self.prob
-            .faces
-            .get(face)
-            .map(|fx| self.prob.normal_out(&self.x, fx))
-    }
-
-    pub fn image_length(&self, face: &str) -> Option<f64> {
-        self.prob.image_lengths.get(face).copied()
+    /// An image source's fitted transform; `None` when it was not in the solve.
+    pub fn transform(&self, id: &str) -> Option<Transform> {
+        let &c = self.prob.transforms.get(id)?;
+        Some(Transform {
+            rotation_deg: self.x[c].to_degrees(),
+            scale: self.x[c + 1],
+            offset: [self.x[c + 2], self.x[c + 3]],
+        })
     }
 
     pub fn residual_origins(&self) -> impl Iterator<Item = (&ResidualOrigin, f64)> {
@@ -233,8 +291,36 @@ impl Solution {
             .zip(self.residuals.iter().copied())
     }
 
+    /// Each residual's origin, whitened value and sigma.
+    pub fn residuals_with_sigma(&self) -> impl Iterator<Item = (&ResidualOrigin, f64, f64)> {
+        self.prob
+            .residuals
+            .iter()
+            .zip(self.residuals.iter().copied())
+            .map(|(r, v)| (&r.origin, v, r.sigma))
+    }
+
     pub fn unknowns(&self) -> usize {
         self.prob.n
+    }
+
+    /// The wall direction at a node as the room walks it, for each of the room's corners: the
+    /// incoming and outgoing unit directions.
+    pub fn turn(&self, c: &Corner) -> Option<([f64; 2], [f64; 2])> {
+        let (r, k) = self.prob.geo.corner_ix(c)?;
+        let room = &self.prob.geo.rooms[r];
+        let len = room.nodes.len();
+        let at = |i: usize| {
+            let v = self.prob.geo.nodes[room.nodes[i]];
+            [v[0].value(&self.x), v[1].value(&self.x)]
+        };
+        let (p, n, q) = (at((k + len - 1) % len), at(k), at((k + 1) % len));
+        let unit = |a: [f64; 2], b: [f64; 2]| {
+            let d = [b[0] - a[0], b[1] - a[1]];
+            let l = d[0].hypot(d[1]);
+            [d[0] / l, d[1] / l]
+        };
+        Some((unit(p, n), unit(n, q)))
     }
 }
 

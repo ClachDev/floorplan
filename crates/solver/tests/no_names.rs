@@ -1,10 +1,13 @@
-//! Code never names a home: no source file holds a corner, face, room, parameter or reference id
-//! from any example's measurements.json. Tests and fixtures may.
+//! Code never names a home: no source file holds a node, wall, room, opening, parameter, dimension
+//! or source id from any example's measurements.json. Tests and fixtures may. A source id that is
+//! also a source kind's name is exempt: it names the kind.
 
 mod common;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+
+use floorplan_solver::model::SourceKind;
 
 /// Files and directories scanned, relative to the repository root.
 const SCANNED: &[&str] = &["crates", "render.py"];
@@ -42,12 +45,21 @@ fn sources(path: &Path, out: &mut Vec<PathBuf>) {
 fn no_source_file_names_an_example_id() {
     let mut ids = BTreeSet::new();
     for (_, m) in common::examples() {
-        ids.extend(m.sketch.keys().cloned());
-        ids.extend(m.faces.keys().cloned());
-        ids.extend(m.rooms.keys().cloned());
-        ids.extend(m.rooms.values().flat_map(|r| r.corners.iter().cloned()));
+        for f in m.floors.values() {
+            ids.extend(f.nodes.keys().cloned());
+            ids.extend(f.walls.keys().cloned());
+            ids.extend(f.rooms.keys().cloned());
+            ids.extend(f.openings.keys().cloned());
+        }
         ids.extend(m.parameters.keys().cloned());
-        ids.extend(m.references.keys().cloned());
+        ids.extend(m.dimensions.keys().cloned());
+        let kinds: Vec<&str> = SourceKind::ALL.iter().map(|k| k.as_str()).collect();
+        ids.extend(
+            m.sources
+                .keys()
+                .filter(|s| !kinds.contains(&s.as_str()))
+                .cloned(),
+        );
     }
 
     let root = common::repo();
