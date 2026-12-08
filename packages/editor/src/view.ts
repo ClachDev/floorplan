@@ -1,189 +1,275 @@
-// What the plan draws, derived from the document, the solve and the check report.
+// What the plan draws, derived from the document, the solved plan and the check report. Every
+// position here is a solved one.
 
-import { add, dist, outwardNormal, scale, sub, unit } from "./geom.js";
-import { constraintSubjects } from "./commands.js";
-import type { CheckReport, Measurements, OccupancyMap, Opening, PlanImage, PlanJson, SolvedPlan, Vec2 } from "./types.js";
+import { add, dist, left, projectT, scale, selfIntersects, signedArea2, sub, unit } from "./geom.js";
+import { floorOf } from "./commands.js";
+import type { CheckReport, Corner, Field, Measurements, Opening, Plan, PlanFloor, Transform, Vec2 } from "./types.js";
 
-/** black: sigma within complete_sigma; blue: above it, or unknown; red: a residual over 3 sigma. */
+/** black: sigma within complete_sigma; blue: above it, or not known; red: a residual over 3σ. */
 export type Tone = "ok" | "uncertain" | "strained";
 
 export const STRAINED_SIGMAS = 3;
+/** A side shorter than this, or reversed by less than its sigma, is a stub the solve cannot tell
+ * from zero length, not a fold. */
+export const FOLD_TOLERANCE = 0.001;
 
-/** Faces that a residual label from the fit report names. Labels are written by
- * `crates/solver/src/fit.rs` `origin_label`. */
-export function facesOfResidual(doc: Measurements, label: string): string[] {
-  let m = /^constraint (\d+):/.exec(label);
-  if (m) {
-    const c = doc.constraints[Number(m[1])];
-    return c ? constraintSubjects(c).faces : [];
-  }
-  m = /^dimension (\d+):/.exec(label);
-  if (m) {
-    const d = doc.dimensions[Number(m[1])];
-    if (!d) return [];
-    if (d.kind === "length") return [d.face];
-    if (d.kind === "distance") return [d.from, d.to].filter((f) => doc.faces[f]);
-    return Object.entries(doc.faces)
-      .filter(([, f]) => [d.a, d.b].includes(f.from) || [d.a, d.b].includes(f.to))
-      .map(([id]) => id);
-  }
-  m = /^\S+: segment \d+ on (\S+)$/.exec(label) ?? /^\S+: length (\S+)$/.exec(label);
-  if (m) return [m[1]];
-  return [];
-}
-
-export interface FaceView {
+export interface WallView {
   id: string;
   a: Vec2;
   b: Vec2;
-  tone: Tone;
-  /** check()-mode sigma of the length, metres; null when the report has none yet. */
+  nodes: [string, string];
+  /** Solved thickness, metres; 0 for a virtual wall. */
+  t: number;
+  virtual: boolean;
+}
+
+export interface FaceView {
+  room: string;
+  wall: string;
+  /** The room's corners at the wall's ends, in the room's node order. */
+  a: Vec2;
+  b: Vec2;
+  nodes: [string, string];
+  length: number;
+  /** Check sigma of the side, or the plan's until the check arrives. */
   sigma: number | null;
   measured: boolean;
-  length: number;
-  thickness: number | null;
+  tone: Tone;
 }
 
-export function faceViews(doc: Measurements, plan: SolvedPlan, report: CheckReport | null): FaceView[] {
+export interface RoomView {
+  id: string;
+  name: string;
+  kind: "indoor" | "outdoor";
+  nodes: string[];
+  inner: Vec2[];
+  area: number;
+  /** The solved outline crosses itself or runs the other way from its sketch: a stub wall has
+   * folded it. */
+  folded: boolean;
+}
+
+export interface CornerView extends Corner {
+  p: Vec2;
+}
+
+export interface DimensionView {
+  id: string;
+  a: Vec2;
+  b: Vec2;
+  value: number;
+  residual: number | null;
+  sigma: number;
+  tone: Tone;
+}
+
+export interface Scene {
+  floor: PlanFloor;
+  nodes: Record<string, Vec2>;
+  walls: WallView[];
+  rooms: RoomView[];
+  corners: CornerView[];
+  faces: FaceView[];
+  dimensions: DimensionView[];
+  /** Fitted transform of each image source, by id. */
+  transforms: Record<string, Transform>;
+}
+
+export const cornerKey = (c: Corner) => `${c.room}@${c.node}`;
+export const faceKey = (f: { room: string; wall: string }) => `${f.room}.${f.wall}`;
+
+/** A reading's sigma: its own, or its source's. */
+export function readingSigma(doc: Measurements, r: { sigma?: number; source: string }): number | null {
+  return r.sigma ?? doc.sources[r.source]?.sigma ?? null;
+}
+
+/** Faces and dimensions that strained evidence names, from the check report's labels (written by
+ * `crates/solver/src/fit.rs` `origin_label`). */
+function strainedNames(report: CheckReport | null): { dims: Set<string>; faces: Set<string> } {
+  const dims = new Set<string>();
+  const faces = new Set<string>();
+  for (const s of report?.strained ?? []) {
+    if (s.sigmas <= STRAINED_SIGMAS) continue;
+    let m = /^dimension (\S+?):/.exec(s.origin);
+    if (m) dims.add(m[1]);
+    m = /: segment \d+ on (\S+)$/.exec(s.origin);
+    if (m) faces.add(m[1]);
+  }
+  return { dims, faces };
+}
+
+export function buildScene(doc: Measurements, plan: Plan, report: CheckReport | null): Scene {
+  const f = floorOf(doc);
+  const floor = Object.values(plan.floors)[0];
+  const nodes: Record<string, Vec2> = {};
+  for (const [id, n] of Object.entries(floor.nodes)) nodes[id] = n.at;
+  const thickness = (p?: string) => (p ? (plan.parameters[p]?.value ?? doc.parameters?.[p]?.value ?? doc.parameters?.[p]?.initial ?? 0) : 0);
+  const walls: WallView[] = Object.entries(f.walls)
+    .filter(([, w]) => nodes[w.nodes[0]] && nodes[w.nodes[1]])
+    .map(([id, w]) => ({ id, a: nodes[w.nodes[0]], b: nodes[w.nodes[1]], nodes: w.nodes, t: w.kind === "virtual" ? 0 : thickness(w.thickness), virtual: w.kind === "virtual" }));
+
   const items = new Map(report?.items.map((i) => [i.id, i]) ?? []);
-  const strained = new Set<string>();
-  for (const s of report?.strained ?? []) if (s.sigmas > STRAINED_SIGMAS) for (const f of facesOfResidual(doc, s.origin)) strained.add(f);
   const thr = doc.settings.complete_sigma;
-  const out: FaceView[] = [];
-  for (const [id, f] of Object.entries(doc.faces)) {
-    const a = plan.vertices[f.from];
-    const b = plan.vertices[f.to];
+  const strained = strainedNames(report);
+  const dimensions: DimensionView[] = [];
+  const cornerAt = new Map<string, Vec2>();
+  const rooms: RoomView[] = [];
+  const corners: CornerView[] = [];
+  for (const [id, r] of Object.entries(floor.rooms)) {
+    r.nodes.forEach((n, k) => {
+      if (!r.inner[k]) return;
+      cornerAt.set(cornerKey({ room: id, node: n }), r.inner[k]);
+      corners.push({ room: id, node: n, p: r.inner[k] });
+    });
+    const sketch = (f.rooms[id]?.nodes ?? []).map((n) => f.nodes[n]?.at ?? [0, 0]);
+    const negative = Object.values(r.sides).some((s) => s.value < -Math.max(s.sigma ?? 0, FOLD_TOLERANCE));
+    const turned = Math.sign(signedArea2(sketch)) !== Math.sign(signedArea2(r.inner));
+    const distinct = r.inner.filter((p, k) => dist(p, r.inner[(k + 1) % r.inner.length]) > FOLD_TOLERANCE);
+    rooms.push({ id, name: r.name, kind: r.kind, nodes: r.nodes, inner: r.inner, area: r.area, folded: negative || turned || selfIntersects(distinct) });
+  }
+
+  for (const [id, d] of Object.entries(doc.dimensions ?? {})) {
+    const a = cornerAt.get(cornerKey(d.from));
+    const b = cornerAt.get(cornerKey(d.to));
     if (!a || !b) continue;
-    const item = items.get(`face:${id}`);
-    const sigma = item?.sigma ?? null;
-    const tone: Tone = strained.has(id) ? "strained" : sigma !== null && sigma <= thr ? "ok" : "uncertain";
-    const t = f.thickness ? plan.parameters[f.thickness]?.value ?? doc.parameters[f.thickness]?.prior ?? null : null;
-    out.push({ id, a, b, tone, sigma, measured: item?.class === "measured", length: dist(a, b), thickness: t });
+    const residual = plan.dimensions[id]?.residual ?? null;
+    const sigma = readingSigma(doc, d) ?? 0.01;
+    const over = strained.dims.has(id) || (residual !== null && Math.abs(residual) > STRAINED_SIGMAS * sigma);
+    dimensions.push({ id, a, b, value: d.value, residual, sigma, tone: over ? "strained" : "ok" });
   }
-  return out;
+  const strainedPairs = new Set(
+    dimensions
+      .filter((d) => d.tone === "strained")
+      .map((d) => {
+        const dim = doc.dimensions![d.id];
+        return [cornerKey(dim.from), cornerKey(dim.to)].sort().join("|");
+      }),
+  );
+
+  const faces: FaceView[] = [];
+  for (const [id, r] of Object.entries(floor.rooms)) {
+    const k = r.nodes.length;
+    for (let i = 0; i < k; i++) {
+      const [na, nb] = [r.nodes[i], r.nodes[(i + 1) % k]];
+      const wall = Object.entries(f.walls).find(([, w]) => (w.nodes[0] === na && w.nodes[1] === nb) || (w.nodes[0] === nb && w.nodes[1] === na))?.[0];
+      if (!wall) continue;
+      const [a, b] = [r.inner[i], r.inner[(i + 1) % k]];
+      if (!a || !b) continue;
+      const item = items.get(`side:${id}.${wall}`);
+      const side = r.sides[wall];
+      const sigma = item?.sigma ?? side?.sigma ?? null;
+      const pair = [cornerKey({ room: id, node: na }), cornerKey({ room: id, node: nb })].sort().join("|");
+      const red = strained.faces.has(faceKey({ room: id, wall })) || strainedPairs.has(pair);
+      const tone: Tone = red ? "strained" : sigma !== null && sigma <= thr ? "ok" : "uncertain";
+      faces.push({ room: id, wall, a, b, nodes: [na, nb], length: side?.value ?? dist(a, b), sigma, measured: item?.class === "measured", tone });
+    }
+  }
+
+  const transforms: Record<string, Transform> = {};
+  for (const [id, s] of Object.entries(doc.sources)) {
+    const t = plan.sources[id]?.transform ?? s.transform;
+    if (t) transforms[id] = t;
+  }
+  return { floor, nodes, walls, rooms, corners, faces, dimensions, transforms };
 }
 
-/** Position along its face of an opening's near and far edge, in plan metres. */
-export function openingSpan(doc: Measurements, plan: SolvedPlan, o: Opening): { start: Vec2; end: Vec2; normal: Vec2; thickness: number } | null {
-  const f = doc.faces[o.face];
+/** The value a field holds, solved where the plan has it. */
+export function fieldValue(doc: Measurements, plan: Plan | null, f: Field | undefined): number | null {
   if (!f) return null;
-  const a = plan.vertices[f.from];
-  const b = plan.vertices[f.to];
-  if (!a || !b) return null;
-  const width = fieldValue(doc, plan, o.width) ?? 0.8;
-  const offset = fieldValue(doc, plan, o.offset) ?? 0;
-  const [p, q] = o.from === f.from ? [a, b] : [b, a];
+  if ("parameter" in f) return plan?.parameters[f.parameter]?.value ?? doc.parameters?.[f.parameter]?.value ?? doc.parameters?.[f.parameter]?.initial ?? null;
+  return f.value;
+}
+
+export interface OpeningSpan {
+  /** Along the face of the `from` room, from its corner. */
+  start: Vec2;
+  end: Vec2;
+  /** Across the wall: the centreline cut and the unit normal into the `from` room. */
+  cut: [Vec2, Vec2, Vec2, Vec2];
+  normal: Vec2;
+  wall: WallView;
+  /** The node the span starts from, on the centreline. */
+  hingeAt: { start: Vec2; end: Vec2 };
+}
+
+/** Where an opening sits: measured along its `from` room's face from that room's corner. */
+export function openingSpan(doc: Measurements, plan: Plan, scene: Scene, o: Opening): OpeningSpan | null {
+  const wall = scene.walls.find((w) => w.id === o.wall);
+  const face = scene.faces.find((x) => x.room === o.from.room && x.wall === o.wall);
+  if (!wall || !face) return null;
+  const [p, q] = face.nodes[0] === o.from.node ? [face.a, face.b] : [face.b, face.a];
   const u = unit(sub(q, p));
-  const t = f.thickness ? plan.parameters[f.thickness]?.value ?? 0.1 : 0.05;
-  return { start: add(p, scale(u, offset)), end: add(p, scale(u, offset + width)), normal: outwardNormal(a, b), thickness: t };
+  const offset = fieldValue(doc, plan, o.offset) ?? 0;
+  const width = fieldValue(doc, plan, o.width) ?? (o.kind === "window" ? 1.2 : 0.8);
+  const start = add(p, scale(u, offset));
+  const end = add(p, scale(u, offset + width));
+  const along = (x: Vec2) => {
+    const t = projectT(x, wall.a, wall.b);
+    return add(wall.a, scale(sub(wall.b, wall.a), t));
+  };
+  const [cs, ce] = [along(start), along(end)];
+  const n = unit(left(sub(wall.b, wall.a)));
+  const inward = Math.sign((p[0] - wall.a[0]) * n[0] + (p[1] - wall.a[1]) * n[1]) || 1;
+  const normal = scale(n, inward);
+  const h = Math.max(wall.t, 0.02) / 2 + 0.005;
+  const cut: [Vec2, Vec2, Vec2, Vec2] = [add(cs, scale(n, h)), add(ce, scale(n, h)), add(ce, scale(n, -h)), add(cs, scale(n, -h))];
+  return { start, end, cut, normal, wall, hingeAt: { start: cs, end: ce } };
 }
 
-export function fieldValue(doc: Measurements, plan: SolvedPlan, f: { value?: number; param?: string } | undefined): number | null {
-  if (!f) return null;
-  if (f.value !== undefined) return f.value;
-  if (f.param) return plan.parameters[f.param]?.value ?? doc.parameters[f.param]?.prior ?? null;
-  return null;
+// Image transforms: pixel [column, row from top] to plan, as the solver maps them.
+
+export function pixelToPlan(t: Transform, px: Vec2): Vec2 {
+  const r = (t.rotation_deg * Math.PI) / 180;
+  const [c, s] = [Math.cos(r), Math.sin(r)];
+  const [u, v] = [px[0], -px[1]];
+  return [t.offset[0] + t.scale * (c * u - s * v), t.offset[1] + t.scale * (s * u + c * v)];
 }
 
-/** SVG matrix [a, b, c, d, e, f] taking image pixels to plan metres, or null when the image has
- * no scale or no placed origin yet. The origin corner's pick lands on its solved position. */
-export function planImageMatrix(r: PlanImage, plan: SolvedPlan): number[] | null {
-  let sx: number | null = null;
-  let sy: number | null = null;
-  for (const a of r.scale) {
-    const span = a.points ?? (a.from && a.to && r.corners[a.from] && r.corners[a.to] ? [r.corners[a.from], r.corners[a.to]] : null);
-    if (!span) continue;
-    const [p, q] = span;
-    const k = (a.axis === "x" ? Math.abs(q[0] - p[0]) : a.axis === "y" ? Math.abs(q[1] - p[1]) : dist(p, q)) / a.m;
-    if (a.axis !== "y") sx = k;
-    if (a.axis !== "x") sy = k;
-  }
-  const o = r.corners[r.origin.corner];
-  const at = plan.vertices[r.origin.corner] ?? [0, 0];
-  if (!sx || !sy || !o) return null;
-  return [1 / sx, 0, 0, 1 / sy, at[0] - o[0] / sx, at[1] - o[1] / sy];
+export function planToPixel(t: Transform, p: Vec2): Vec2 {
+  const r = (t.rotation_deg * Math.PI) / 180;
+  const [c, s] = [Math.cos(r), Math.sin(r)];
+  const [x, y] = [(p[0] - t.offset[0]) / t.scale, (p[1] - t.offset[1]) / t.scale];
+  return [c * x + s * y, -(-s * x + c * y)];
 }
 
-/** The frame the picks are in: the image turned clockwise by `rotate_deg`, then resized. Returns
- * the box to draw the raw image in and the rotation about the frame's centre. */
-export function frameLayout(r: PlanImage, natural: Vec2): { w: number; h: number; x: number; y: number; width: number; height: number; rotate: number } {
-  const rot = ((r.frame?.rotate_deg ?? 0) % 360 + 360) % 360;
-  const quarter = rot === 90 || rot === 270;
-  const w = r.frame?.width ?? (quarter ? natural[1] : natural[0]);
-  const h = r.frame?.height ?? (quarter ? natural[0] : natural[1]);
-  const width = quarter ? h : w;
-  const height = quarter ? w : h;
-  return { w, h, x: (w - width) / 2, y: (h - height) / 2, width, height, rotate: rot };
+/** The transform after scaling about `fixed` so that pixels `a` and `b` lie `metres` apart. */
+export function scaledFromTwoPoints(t: Transform, a: Vec2, b: Vec2, metres: number, fixed: Vec2 = a): Transform {
+  const px = dist(a, b);
+  if (!(px > 0) || !(metres > 0)) return t;
+  const at = pixelToPlan(t, fixed);
+  const next: Transform = { rotation_deg: t.rotation_deg, scale: metres / px, offset: [0, 0] };
+  const moved = pixelToPlan(next, fixed);
+  next.offset = [at[0] - moved[0], at[1] - moved[1]];
+  return next;
 }
 
-/** Similarity from occupancy map `id`'s metres to plan metres, plan = s R(phi) map + t, as the
- * solve fitted it; null when the solve has no transform for that map. */
-export function mapMatrix(plan: SolvedPlan, id: string): number[] | null {
-  const m = plan.maps[id];
-  if (!m) return null;
-  const phi = (m.phi_deg * Math.PI) / 180;
-  const c = Math.cos(phi) * m.scale;
-  const n = Math.sin(phi) * m.scale;
-  return [c, n, -n, c, m.t[0], m.t[1]];
+/** A plan view: plan (x, y) lands at screen (x·k + tx, −y·k + ty). */
+export interface View {
+  k: number;
+  tx: number;
+  ty: number;
 }
 
-export function applyMatrix(m: number[], p: Vec2): Vec2 {
-  return [m[0] * p[0] + m[2] * p[1] + m[4], m[1] * p[0] + m[3] * p[1] + m[5]];
-}
-
-export function invertMatrix(m: number[]): number[] {
-  const det = m[0] * m[3] - m[1] * m[2];
-  const a = m[3] / det;
-  const b = -m[1] / det;
-  const c = -m[2] / det;
-  const d = m[0] / det;
-  return [a, b, c, d, -(a * m[4] + c * m[5]), -(b * m[4] + d * m[5])];
-}
-
-/** The occupancy maps the document holds, by reference id. */
-export function occupancyMaps(doc: Measurements): [string, OccupancyMap][] {
-  return Object.entries(doc.references).filter((e): e is [string, OccupancyMap] => e[1].kind === "occupancy_map");
+/** SVG `matrix(a b c d e f)` drawing an image's pixels on screen through its transform. */
+export function imageMatrix(t: Transform, v: View): number[] {
+  const r = (t.rotation_deg * Math.PI) / 180;
+  const ks = v.k * t.scale;
+  return [ks * Math.cos(r), -ks * Math.sin(r), ks * Math.sin(r), ks * Math.cos(r), v.k * t.offset[0] + v.tx, -v.k * t.offset[1] + v.ty];
 }
 
 export function formatCm(m: number, digits = 1): string {
-  return `${(m * 100).toFixed(digits)}`;
+  return (m * 100).toFixed(digits);
 }
 
-/** Reads a `plan.json` for drawing: each room's solved corners by corner id, and each wall as a
- * centreline band. */
-export function solvedPlan(raw: PlanJson, doc: Measurements): SolvedPlan {
-  const vertices: Record<string, Vec2> = {};
-  const walls: SolvedPlan["walls"] = [];
-  const place = (room: string, points: Vec2[]) => doc.rooms[room]?.corners.forEach((c, i) => points[i] && (vertices[c] = points[i]));
-  for (const floor of raw.floors) {
-    for (const [id, r] of Object.entries(floor.rooms)) place(id, r.inner);
-    for (const o of floor.outdoor) place(o.id, o.points);
-    for (const [id, w] of Object.entries(floor.walls))
-      if (w.thickness) walls.push({ id, a: floor.nodes[w.a], b: floor.nodes[w.b], thickness: w.thickness });
+/** Greedy label placement: a label is drawn only where it overlaps none drawn before it. */
+export class Labeller {
+  private boxes: [number, number, number, number][] = [];
+
+  /** Reserves a screen box centred on `c`; false when it would overlap one already placed. */
+  place(c: Vec2, w: number, h: number): boolean {
+    const box: [number, number, number, number] = [c[0] - w / 2, c[1] - h / 2, c[0] + w / 2, c[1] + h / 2];
+    for (const b of this.boxes) if (box[0] < b[2] && box[2] > b[0] && box[1] < b[3] && box[3] > b[1]) return false;
+    this.boxes.push(box);
+    return true;
   }
-  const maps = Object.fromEntries(Object.entries(raw.solve.references).filter(([, r]) => r.kind === "occupancy_map"));
-  return { raw, vertices, faces: raw.faces, walls, parameters: raw.solve.parameters, maps, fit: raw.solve.fit };
-}
-
-const BLANK_FIT = { ok: true, cost: 0, residuals: 0, unknowns: 0, cost_per_dof: null, limit: 3, folded: [], worst: [] };
-
-/** The solve of a survey with no rooms: nothing placed. */
-export function blankPlan(): SolvedPlan {
-  return { raw: null, vertices: {}, faces: {}, walls: [], parameters: {}, maps: {}, fit: { ...BLANK_FIT } };
-}
-
-/** The check of a survey with no rooms: nothing to measure yet. */
-export function blankReport(complete_sigma: number): CheckReport {
-  return {
-    complete: false,
-    fit: { ...BLANK_FIT },
-    threshold: complete_sigma,
-    counts: { measured: 0, derived: 0, assumed: 0, missing: 0, failing: 0 },
-    items: [],
-    failing: [],
-    readings: [],
-    unverified: [],
-    candidates: { stored: [], near_collinear: [] },
-    strained: [],
-  };
 }

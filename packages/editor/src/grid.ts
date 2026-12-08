@@ -1,14 +1,14 @@
 import { add, rotate, sub } from "./geom.js";
 import type { Vec2 } from "./types.js";
 
-export type GridMode = "off" | "plan" | "face";
+export type GridMode = "off" | "plan" | "wall";
 
 /** Grid spacings in metres, finest first. */
 export const GRID_STEPS = [0.01, 0.05, 0.1, 0.5, 1, 5, 10];
 
 export interface Grid {
   origin: Vec2;
-  /** Direction of the grid's x axis, degrees from plan east towards plan south. */
+  /** Direction of the grid's x axis, degrees anticlockwise from plan x. */
   angleDeg: number;
   step: number;
   major: number;

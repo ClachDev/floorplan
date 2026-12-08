@@ -15,6 +15,9 @@ export const styles = css`
     --fe-select: #e8590c;
     --fe-sketch: #b35c00;
     --fe-accent: #1d6fd8;
+    --fe-loop: #f2c94c;
+    --fe-segment: #16a34a;
+    --fe-select-wall: #f0a37a;
     display: block;
     position: relative;
     height: 100%;
@@ -37,6 +40,8 @@ export const styles = css`
       --fe-wall: #55565b;
       --fe-room: #232428;
       --fe-sketch: #f0a040;
+      --fe-loop: #8a6d1a;
+      --fe-select-wall: #a85a33;
     }
   }
   * {
@@ -173,6 +178,20 @@ export const styles = css`
   }
   .muted {
     color: var(--fe-muted);
+  }
+  label.check {
+    display: inline-flex;
+    gap: 4px;
+    align-items: center;
+    color: inherit;
+    min-width: 0;
+  }
+  .image {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding-bottom: 6px;
+    border-bottom: 1px solid var(--fe-line);
   }
   .status {
     grid-column: 1 / -1;

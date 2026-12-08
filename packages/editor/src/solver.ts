@@ -1,9 +1,9 @@
 import init, { solve, solvePinned, check } from "@floorplan/solver-wasm";
-import type { CheckReport, PlanJson, Vec2 } from "./types.js";
+import type { CheckReport, Plan, Vec2 } from "./types.js";
 
-/** A corner held at a point during a drag. */
+/** A node held at a point during a drag. */
 export interface Pin {
-  corner: string;
+  node: string;
   at: Vec2;
   sigma: number;
 }
@@ -11,7 +11,7 @@ export interface Pin {
 /** `solve` runs synchronously, for drags; `check` may run off the main thread. Documents travel
  * as measurements.json text. */
 export interface Solver {
-  solve(doc: string, pins?: Pin[]): PlanJson;
+  solve(doc: string, pins?: Pin[]): Plan;
   check(doc: string): Promise<CheckReport>;
 }
 
@@ -29,7 +29,7 @@ export async function wasmSolver(): Promise<Solver> {
   return {
     solve(doc, pins) {
       try {
-        return JSON.parse(pins?.length ? solvePinned(doc, JSON.stringify(pins)) : solve(doc)) as PlanJson;
+        return JSON.parse(pins?.length ? solvePinned(doc, JSON.stringify(pins)) : solve(doc)) as Plan;
       } catch (e) {
         throw new Error(errorText(e));
       }
