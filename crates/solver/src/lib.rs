@@ -1,12 +1,12 @@
 //! Floor plan solver.
 //!
-//! Reads `measurements.json` (room corners, faces, constraints, taped dimensions, reference
-//! images and maps), solves for every corner and parameter by weighted least squares, and writes
-//! `plan.json`. [`check`] reports which readings the survey still needs.
+//! Reads `measurements.json` (nodes, walls, rooms, openings and every reading of them), solves
+//! for every node, parameter and image transform by weighted least squares, and writes the plan.
+//! [`check`] reports which readings the survey still needs.
 
 pub mod check;
 pub mod fit;
-pub mod graph;
+mod jet;
 pub mod model;
 pub mod plan;
 mod problem;
@@ -15,8 +15,8 @@ mod solve;
 pub use check::{check, CheckReport};
 pub use fit::{fit, Fit};
 pub use model::Measurements;
-pub use problem::{ResidualOrigin, SolveOptions};
-pub use solve::{solve, solve_with, Grad, Solution};
+pub use problem::{ResidualOrigin, SolveOptions, SKETCH_SIGMA};
+pub use solve::{solve, solve_from, solve_with, Estimate, Grad, Solution};
 
 #[derive(Debug)]
 pub enum Error {
@@ -41,7 +41,7 @@ impl From<serde_json::Error> for Error {
     }
 }
 
-/// `measurements.json` text in, `plan.json` text out.
+/// `measurements.json` text in, the plan as JSON text out.
 pub fn solve_json(measurements: &str) -> Result<String, Error> {
     let m = Measurements::from_json(measurements)?;
     let sol = solve(&m)?;

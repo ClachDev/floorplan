@@ -3,8 +3,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
-use floorplan_solver::check::{Item, ItemKind, Reading, Step};
-use floorplan_solver::model::Reference;
+use floorplan_solver::check::{Item, Reading, Step, Want};
 use floorplan_solver::{plan, CheckReport, Fit, Measurements, ResidualOrigin, Solution};
 use serde_json::Value;
 
@@ -28,8 +27,7 @@ enum Command {
         #[arg(long, short)]
         quiet: bool,
     },
-    /// Report which readings the survey still needs; exits 1 when it is incomplete or the full
-    /// solve fails its fit
+    /// Report which readings the survey still needs; exits 1 when it is incomplete
     Check {
         /// The home's measurements.json
         measurements: PathBuf,
@@ -116,7 +114,7 @@ fn pipe(r: io::Result<()>) -> io::Result<()> {
 fn warn_fit(fit: &Fit) {
     if !fit.folded.is_empty() {
         eprintln!(
-            "floorplan: folded rooms: {}. Their solved corners run anticlockwise; move their sketch corners nearer the true plan.",
+            "floorplan: folded rooms: {}. Their solved corners run the other way from their sketch; move their nodes nearer the true plan.",
             fit.folded.join(" ")
         );
     }
@@ -132,11 +130,10 @@ fn warn_fit(fit: &Fit) {
 }
 
 fn describe(r: &Reading) -> String {
-    match (r.kind, &r.field) {
-        (ItemKind::FaceLength, _) => format!("tape face {} length", r.target),
-        (ItemKind::Parameter, _) => format!("measure {}", r.target),
-        (ItemKind::OpeningField, Some(f)) => format!("tape {} {f}", r.target),
-        (ItemKind::OpeningField, None) => format!("tape {}", r.target),
+    match &r.want {
+        Want::Dimension { from, to } => format!("tape {from} to {to}"),
+        Want::Parameter { parameter } => format!("measure {parameter}"),
+        Want::OpeningField { opening, field } => format!("tape {opening} {field}"),
     }
 }
 
@@ -165,11 +162,17 @@ fn print_check(w: &mut impl Write, r: &CheckReport) -> io::Result<()> {
         }
     }
     print_readings(w, &r.readings)?;
-    print_relations(w, r)?;
+    print_constraints(w, r)?;
+    if !r.unnamed_loops.is_empty() {
+        writeln!(w, "\nclosed loops of walls that no room names:")?;
+        for l in &r.unnamed_loops {
+            writeln!(w, "  {:6.2} m²  {}", l.area, l.walls.join(" "))?;
+        }
+    }
     if !r.strained.is_empty() {
         writeln!(
             w,
-            "\nstrained (residual at or over 2 sigma, plan-image lengths off):"
+            "\nstrained (residual at or over 2 sigma, plan-image picks and segments off):"
         )?;
         for s in &r.strained {
             writeln!(w, "  {:5.1} sigma  {}", s.sigmas, s.origin)?;
@@ -187,7 +190,7 @@ fn or_dash(v: Option<f64>, prec: usize) -> String {
 fn print_failing(w: &mut impl Write, it: &Item) -> io::Result<()> {
     let class = format!("{:?}", it.class).to_lowercase();
     let mut extra = String::new();
-    if let Some(p) = &it.param {
+    if let Some(p) = &it.parameter {
         extra += &format!("  via {p}");
     }
     if !it.pushes.is_empty() {
@@ -195,7 +198,7 @@ fn print_failing(w: &mut impl Write, it: &Item) -> io::Result<()> {
     }
     writeln!(
         w,
-        "  {:34} {:>8} ± {:<8} {} {class}{extra}",
+        "  {:44} {:>8} ± {:<8} {} {class}{extra}",
         it.id,
         or_dash(it.value, 3),
         or_dash(it.sigma, 3),
@@ -211,7 +214,7 @@ fn print_readings(w: &mut impl Write, readings: &[Step]) -> io::Result<()> {
     for (i, step) in readings.iter().enumerate() {
         writeln!(
             w,
-            "  {:2}. {:34} resolves {}",
+            "  {:2}. {:50} resolves {}",
             i + 1,
             describe(&step.reading),
             step.reading.resolves.join(" ")
@@ -219,7 +222,7 @@ fn print_readings(w: &mut impl Write, readings: &[Step]) -> io::Result<()> {
         for alt in &step.alternatives {
             writeln!(
                 w,
-                "      or {:31} resolves {}",
+                "      or {:47} resolves {}",
                 describe(alt),
                 alt.resolves.join(" ")
             )?;
@@ -228,51 +231,36 @@ fn print_readings(w: &mut impl Write, readings: &[Step]) -> io::Result<()> {
     Ok(())
 }
 
-/// Unverified relations, then stored and near-collinear candidate constraints.
-fn print_relations(w: &mut impl Write, r: &CheckReport) -> io::Result<()> {
+fn print_constraints(w: &mut impl Write, r: &CheckReport) -> io::Result<()> {
     if !r.unverified.is_empty() {
         writeln!(
             w,
-            "\nunverified relations ({}, sourced only from a plan image or the sketch):",
+            "\nunverified constraints ({}, sourced only from a plan image or the sketch):",
             r.unverified.len()
         )?;
         for u in &r.unverified {
             writeln!(
                 w,
-                "  {:3} {:16} {:24} {}",
-                u.constraint,
+                "  {:3} {:10} {:48} {}",
+                u.index,
                 u.kind,
                 u.subjects.join(" "),
                 u.source
             )?;
         }
     }
-    let cand = &r.candidates;
-    if cand.stored.is_empty() && cand.near_collinear.is_empty() {
-        return Ok(());
-    }
-    writeln!(w, "\ncandidate constraints:")?;
-    for s in &cand.stored {
-        writeln!(
-            w,
-            "  {:3} {:16} {:24} {}",
-            s.constraint,
-            s.kind,
-            s.subjects.join(" "),
-            s.note.as_deref().unwrap_or("")
-        )?;
-    }
-    for n in &cand.near_collinear {
-        let t = |t: &Option<String>| t.clone().unwrap_or_else(|| "none".into());
-        writeln!(
-            w,
-            "      near-collinear   {} {}  {:.1} mm apart, thickness {} vs {}",
-            n.faces[0],
-            n.faces[1],
-            1000.0 * n.offset,
-            t(&n.thickness[0]),
-            t(&n.thickness[1])
-        )?;
+    if !r.candidates.is_empty() {
+        writeln!(w, "\ncandidate constraints:")?;
+        for s in &r.candidates {
+            writeln!(
+                w,
+                "  {:3} {:10} {:48} {}",
+                s.index,
+                s.kind,
+                s.subjects.join(" "),
+                s.note.as_deref().unwrap_or("")
+            )?;
+        }
     }
     Ok(())
 }
@@ -297,32 +285,37 @@ fn print_solve(
         or_dash(fit.cost_per_dof, 2),
         sol.iterations
     )?;
-    for (id, t) in plan["solve"]["references"].as_object().unwrap() {
+    for (id, s) in plan["sources"].as_object().unwrap() {
+        let t = &s["transform"];
         writeln!(
             w,
-            "{id}: rotated {:.2} deg, scaled {:.4}, moved ({:.3}, {:.3})",
-            num(&t["phi_deg"]),
+            "{id}: rotated {:.2} deg, {:.5} m per pixel, offset ({:.3}, {:.3})",
+            num(&t["rotation_deg"]),
             num(&t["scale"]),
-            num(&t["t"][0]),
-            num(&t["t"][1])
+            num(&t["offset"][0]),
+            num(&t["offset"][1])
         )?;
     }
-    print_edges(w, plan)?;
-    writeln!(w, "\ntape residuals (solved - taped, mm):")?;
-    for (k, v) in plan["solve"]["residuals"].as_object().unwrap() {
-        writeln!(w, "  {k:10} {:+6.0}", 1000.0 * num(v))?;
+    for (fid, floor) in plan["floors"].as_object().unwrap() {
+        print_sides(w, fid, floor)?;
     }
-    print_lidar_residuals(w, m, sol)?;
-    print_areas(w, plan)?;
+    if let Some(dims) = plan["dimensions"].as_object().filter(|d| !d.is_empty()) {
+        writeln!(w, "\ntaped residuals (solved - taped, mm):")?;
+        for (k, v) in dims {
+            writeln!(w, "  {k:24} {:+6.0}", 1000.0 * num(&v["residual"]))?;
+        }
+    }
+    print_image_residuals(w, m, sol)?;
     writeln!(w, "\nparameters:")?;
-    for (name, p) in plan["solve"]["parameters"].as_object().unwrap() {
-        let how = match p["estimated"].as_bool() {
-            Some(true) => "estimated",
-            _ => "held",
+    for (id, p) in plan["parameters"].as_object().unwrap() {
+        let how = match m.parameters[id].source.as_deref() {
+            Some(s) => s,
+            None if p.get("sigma").is_some() => "solved",
+            None => "held",
         };
         writeln!(
             w,
-            "  {name:12} {:>8} ± {:<8} {how}",
+            "  {id:16} {:>9} ± {:<8} {how}",
             or_dash(p["value"].as_f64(), 4),
             or_dash(p["sigma"].as_f64(), 4)
         )?;
@@ -330,116 +323,82 @@ fn print_solve(
     Ok(())
 }
 
-/// Each face's taped, solved and plan-image length, and the readings on it: `-` when only relations
-/// to other faces fix it.
-fn print_edges(w: &mut impl Write, plan: &Value) -> io::Result<()> {
+/// Each room's sides: solved length, sigma and the sources that measure it, `-` when only other
+/// readings fix it.
+fn print_sides(w: &mut impl Write, fid: &str, floor: &Value) -> io::Result<()> {
     writeln!(
         w,
-        "{:6} {:10} {:>7} {:>7} {:>6} {:>6}  evidence",
-        "edge", "dir", "taped", "solved", "sigma", "photo"
+        "\nfloor {fid}: {} nodes, {} walls, {} openings",
+        floor["nodes"].as_object().unwrap().len(),
+        floor["walls"].as_object().unwrap().len(),
+        floor["openings"].as_object().unwrap().len()
     )?;
-    for (name, e) in plan["faces"].as_object().unwrap() {
-        let s = num(&e["sigma"]);
-        let evidence: Vec<&str> = e["evidence"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|v| match v.as_str().unwrap() {
-                "occupancy_map" => "lidar",
-                "plan_image" => "plan",
-                k => k,
-            })
-            .collect();
-        let evidence = match evidence.is_empty() {
-            true => "-".to_string(),
-            false => evidence.join("+"),
-        };
-        let taped = e["taped"]
-            .as_f64()
-            .map(|v| format!("{v}"))
-            .unwrap_or_default();
-        let photo = e["photo"]
-            .as_f64()
-            .map(|v| format!("{v:.2}"))
-            .unwrap_or_default();
-        let dir = match e["dir"].as_str() {
-            Some("angle") => e["angle"].as_str().unwrap_or("angle"),
-            Some(d) => d,
-            None => "",
-        };
+    for (rid, r) in floor["rooms"].as_object().unwrap() {
         writeln!(
             w,
-            "{:6} {:10} {:>7} {:7.3} {:6.3} {:>6}  {evidence}",
-            name,
-            dir,
-            taped,
-            num(&e["length"]),
-            s,
-            photo
+            "{rid} ({}): {:.2} m²",
+            r["kind"].as_str().unwrap_or(""),
+            num(&r["area"])
         )?;
-    }
-    Ok(())
-}
-
-/// One line per lidar segment: its face, then each endpoint's residual in millimetres.
-fn print_lidar_residuals(w: &mut impl Write, m: &Measurements, sol: &Solution) -> io::Result<()> {
-    let segments = sol
-        .residual_origins()
-        .any(|(o, _)| matches!(o, ResidualOrigin::Segment { .. }));
-    if !segments {
-        return Ok(());
-    }
-    writeln!(w, "\nlidar residuals (mm, per endpoint):")?;
-    let mut last: Option<(&str, usize)> = None;
-    let mut line = String::new();
-    for (origin, r) in sol.residual_origins() {
-        let ResidualOrigin::Segment { reference, index } = origin else {
-            continue;
-        };
-        let key = (reference.as_str(), *index);
-        if last != Some(key) {
-            if !line.is_empty() {
-                writeln!(w, "{line}")?;
-            }
-            let face = match &m.references[reference] {
-                Reference::OccupancyMap(om) => om.segments[*index].face.as_str(),
-                _ => "",
+        for (wall, s) in r["sides"].as_object().unwrap() {
+            let ev: Vec<&str> = s["evidence"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(Value::as_str)
+                .collect();
+            let ev = if ev.is_empty() {
+                "-".to_string()
+            } else {
+                ev.join("+")
             };
-            line = format!("  {face:5}");
-            last = Some(key);
+            writeln!(
+                w,
+                "  {wall:24} {:7.3} ± {:5.3}  {ev}",
+                num(&s["value"]),
+                num(&s["sigma"])
+            )?;
         }
-        let sigma = m.references[reference].sigma();
-        line += &format!(" {:+5.0}", 1000.0 * r * sigma);
-    }
-    if !line.is_empty() {
-        writeln!(w, "{line}")?;
     }
     Ok(())
 }
 
-fn print_areas(w: &mut impl Write, plan: &Value) -> io::Result<()> {
-    for floor in plan["floors"].as_array().unwrap() {
-        let walls = floor["walls"].as_object().unwrap();
-        writeln!(
-            w,
-            "\nfloor {}: {} nodes, {} walls, {} openings",
-            floor["id"].as_str().unwrap_or(""),
-            floor["nodes"].as_object().unwrap().len(),
-            walls.len(),
-            floor["openings"].as_array().unwrap().len()
-        )?;
-        writeln!(w, "areas:")?;
-        for r in floor["rooms"].as_object().unwrap().values() {
-            let p = r["image_area"]
-                .as_f64()
-                .map(|v| format!("plan {v}"))
-                .unwrap_or_default();
-            let name = r["name"].as_str().unwrap_or("");
-            writeln!(w, "  {name:15} {:6.2}  {p}", num(&r["area"]))?;
+/// Per image source, the root-mean-square residual of its picks and of its segment ends, in
+/// millimetres.
+fn print_image_residuals(w: &mut impl Write, m: &Measurements, sol: &Solution) -> io::Result<()> {
+    for id in m.sources.keys() {
+        let mut picks = (0.0, 0usize);
+        let mut segs = (0.0, 0usize);
+        for (o, r, sigma) in sol.residuals_with_sigma() {
+            let e = 1000.0 * r * sigma;
+            match o {
+                ResidualOrigin::Pick { source, .. } if source == id => {
+                    picks.0 += e * e;
+                    picks.1 += 1;
+                }
+                ResidualOrigin::Segment { source, .. } if source == id => {
+                    segs.0 += e * e;
+                    segs.1 += 1;
+                }
+                _ => {}
+            }
         }
-        for r in floor["outdoor"].as_array().unwrap() {
-            let name = r["name"].as_str().unwrap_or("");
-            writeln!(w, "  {name:15} {:6.2}  outdoor", num(&r["area"]))?;
+        let rms = |(ss, n): (f64, usize)| (ss / n as f64).sqrt();
+        if picks.1 > 0 {
+            writeln!(
+                w,
+                "{id}: {} pick residuals, rms {:.0} mm",
+                picks.1,
+                rms(picks)
+            )?;
+        }
+        if segs.1 > 0 {
+            writeln!(
+                w,
+                "{id}: {} segment-end residuals, rms {:.0} mm",
+                segs.1,
+                rms(segs)
+            )?;
         }
     }
     Ok(())

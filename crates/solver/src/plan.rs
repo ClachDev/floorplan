@@ -1,351 +1,250 @@
-//! `plan.json` v0: floors of shared centreline nodes, walls, rooms, openings and outdoor areas;
-//! per-face lengths; and the solve's parameters and residuals.
+//! The plan: the keys and containers of `measurements.json`, with solved values and the derived
+//! rooms. Every id is the id in `measurements.json`. A solved value is `{value, sigma, evidence}`,
+//! where `evidence` lists the sources of the readings that fix it directly.
 
 use serde_json::{json, Map, Value};
 
-use crate::graph::{self, Graph};
 use crate::model::*;
 use crate::problem::ResidualOrigin;
 use crate::solve::Solution;
 
-type P = [f64; 2];
-
-fn sub(a: P, b: P) -> P {
-    [a[0] - b[0], a[1] - b[1]]
-}
-
-fn line_normal(a: P, b: P) -> P {
-    let d = sub(b, a);
-    let l = d[0].hypot(d[1]);
-    [-d[1] / l, d[0] / l]
-}
-
-/// Area of a polygon, positive when its corners run clockwise on the plan (x east, y south).
-pub fn signed_area(poly: &[P]) -> f64 {
-    let mut s = 0.0;
-    for i in 0..poly.len() {
-        let (p, q) = (poly[i], poly[(i + 1) % poly.len()]);
-        s += p[0] * q[1] - p[1] * q[0];
+fn solved(value: f64, sigma: Option<f64>, evidence: Vec<&str>) -> Value {
+    let mut v = json!({"value": value});
+    if let Some(s) = sigma {
+        v["sigma"] = json!(s);
     }
-    s / 2.0
+    v["evidence"] = json!(evidence);
+    v
 }
 
-pub fn polygon_area(poly: &[P]) -> f64 {
-    signed_area(poly).abs()
+/// Area of a polygon.
+pub fn polygon_area(poly: &[[f64; 2]]) -> f64 {
+    signed_area2(poly).abs() / 2.0
 }
 
-/// Solved value of a parameter in its own unit.
-pub fn param_value(m: &Measurements, sol: &Solution, name: &str) -> Option<f64> {
-    let p = m.parameters.get(name)?;
-    sol.param(name).map(|(v, _)| v / p.scale())
+/// A parameter's solved value: estimated with its posterior sigma, held at `initial` without
+/// one, or `None` when it has no value at all.
+pub fn parameter(m: &Measurements, sol: &Solution, id: &str) -> Option<(f64, Option<f64>)> {
+    let p = &m.parameters[id];
+    let (v, col) = sol.param(m, id)?;
+    let sigma = col.map(|c| sol.cov[(c, c)].max(0.0).sqrt() / p.scale());
+    Some((v, sigma))
 }
 
-fn thickness(m: &Measurements, sol: &Solution, face: &Face) -> f64 {
-    face.thickness
-        .as_deref()
-        .and_then(|t| param_value(m, sol, t))
-        .unwrap_or(0.0)
+fn parameter_evidence<'m>(m: &'m Measurements, id: &str) -> Vec<&'m str> {
+    m.parameters[id].source.as_deref().into_iter().collect()
 }
 
-/// Direction class of a face: `horizontal`, `vertical`, `angle` (with the angle reference that
-/// holds it, such as a parameter name or a parameter plus an offset in degrees), or `free`.
-pub fn direction<'a>(m: &'a Measurements, face: &str) -> (&'static str, Option<&'a str>) {
-    for c in m.constraints.iter().filter(|c| c.basis != Basis::Candidate) {
-        match &c.relation {
-            Relation::Horizontal { face: Some(f), .. } if f == face => return ("horizontal", None),
-            Relation::Vertical { face: Some(f), .. } if f == face => return ("vertical", None),
-            Relation::Angle { face: f, param } if f == face => return ("angle", Some(param)),
-            _ => {}
-        }
-    }
-    ("free", None)
+/// Sources in file order that have a reading in `keep`.
+fn ordered(m: &Measurements, keep: impl Fn(&str) -> bool) -> Vec<&str> {
+    m.sources
+        .keys()
+        .map(String::as_str)
+        .filter(|s| keep(s))
+        .collect()
 }
 
-/// Distance from a face's line to a corner, or to the midpoint of another face.
-pub fn distance(m: &Measurements, sol: &Solution, from: &str, to: &str) -> f64 {
-    let f = &m.faces[from];
-    let (a1, a2) = (sol.corner(&f.from).unwrap(), sol.corner(&f.to).unwrap());
-    let q = match m.faces.get(to) {
-        Some(t) => {
-            let (p, r) = (sol.corner(&t.from).unwrap(), sol.corner(&t.to).unwrap());
-            [(p[0] + r[0]) / 2.0, (p[1] + r[1]) / 2.0]
-        }
-        None => sol.corner(to).unwrap(),
+/// The sources that measure a room's side directly: a taped distance between its two corners, a
+/// segment on its face, or picks at both of its ends.
+fn side_evidence<'m>(
+    m: &'m Measurements,
+    sol: &Solution,
+    face: &FaceRef,
+    ends: [&str; 2],
+) -> Vec<&'m str> {
+    let corner = |n: &str| Corner {
+        room: face.room.clone(),
+        node: n.to_string(),
     };
-    let n = line_normal(a1, a2);
-    let w = sub(q, a1);
-    (n[0] * w[0] + n[1] * w[1]).abs()
-}
-
-/// What measures a face directly, in the order the solve meets it: the source kind of a length
-/// reading, `occupancy_map` for a lidar segment on the face, `plan_image` for a plan-image length.
-fn evidence(m: &Measurements, sol: &Solution, face: &str) -> Vec<&'static str> {
-    let mut out = Vec::new();
-    for (origin, _) in sol.residual_origins() {
-        let kind = match origin {
-            ResidualOrigin::Dimension(i) => {
-                let d = &m.dimensions[*i];
-                match (&d.target, m.evidence(&d.source)) {
-                    (DimTarget::Length { face: f }, Some(Evidence::Source(k))) if f == face => {
-                        k.as_str()
-                    }
-                    _ => continue,
+    let (a, b) = (corner(ends[0]), corner(ends[1]));
+    let mut used: Vec<&str> = Vec::new();
+    for (o, _) in sol.residual_origins() {
+        let src = match o {
+            ResidualOrigin::Dimension(d) => {
+                let d = &m.dimensions[d];
+                let same = (d.from == a && d.to == b) || (d.from == b && d.to == a);
+                if !same {
+                    continue;
                 }
+                d.source.as_str()
             }
-            ResidualOrigin::Segment { reference, index } => match &m.references[reference] {
-                Reference::OccupancyMap(om) if om.segments[*index].face == face => "occupancy_map",
-                _ => continue,
-            },
-            ResidualOrigin::PlanLength { face: f, .. } if f == face => "plan_image",
+            ResidualOrigin::Segment { source, index } => {
+                if m.sources[source].segments[*index].face != *face {
+                    continue;
+                }
+                source.as_str()
+            }
             _ => continue,
         };
-        if !out.contains(&kind) {
-            out.push(kind);
+        used.push(src);
+    }
+    for (id, s) in &m.sources {
+        if sol.transform(id).is_none() {
+            continue;
+        }
+        let picked = |n: &str| {
+            s.picks
+                .iter()
+                .any(|p| p.at.node == n && p.at.room.as_ref().is_none_or(|r| *r == face.room))
+        };
+        if picked(ends[0]) && picked(ends[1]) {
+            used.push(id);
         }
     }
-    out
+    ordered(m, |s| used.contains(&s))
 }
 
-fn taped_length(m: &Measurements, face: &str) -> Option<f64> {
-    m.dimensions.iter().find_map(|d| match &d.target {
-        DimTarget::Length { face: f } if f == face => Some(d.value),
+fn field_json(m: &Measurements, sol: &Solution, f: &Field) -> Option<Value> {
+    match (&f.parameter, f.value, &f.source) {
+        (Some(p), _, _) => {
+            let (v, sigma) = parameter(m, sol, p)?;
+            Some(solved(v, sigma, parameter_evidence(m, p)))
+        }
+        (None, Some(v), Some(src)) => {
+            Some(solved(v, m.reading_sigma(f.sigma, src), vec![src.as_str()]))
+        }
         _ => None,
-    })
-}
-
-/// Builds `plan.json` v0.
-pub fn plan_json(m: &Measurements, sol: &Solution) -> Value {
-    let floors: Vec<Value> = m
-        .floors
-        .iter()
-        .map(|(id, floor)| floor_json(m, sol, id, floor))
-        .collect();
-    json!({
-        "units": "m",
-        "frame": {"x": "plan east", "y": "plan south", "north_deg": null},
-        "floors": floors,
-        "faces": faces_json(m, sol),
-        "solve": solve_json(m, sol),
-    })
-}
-
-fn floor_json(m: &Measurements, sol: &Solution, id: &str, floor: &Floor) -> Value {
-    let g = graph::build(m, sol, id);
-    let nodes: Map<String, Value> = g.nodes.iter().map(|(n, p)| (n.clone(), json!(p))).collect();
-    let walls: Map<String, Value> = g
-        .walls
-        .iter()
-        .map(|(w, wall)| {
-            let v = json!({
-                "a": wall.a,
-                "b": wall.b,
-                "thickness": wall.thickness,
-                "kind": wall.kind,
-                "faces": wall.faces,
-            });
-            (w.clone(), v)
-        })
-        .collect();
-    let areas = m.references.values().find_map(|r| match r {
-        Reference::PlanImage(p) => Some(&p.areas),
-        _ => None,
-    });
-    let rooms: Map<String, Value> = g
-        .rooms
-        .iter()
-        .map(|(rid, ring)| {
-            let r = &m.rooms[rid];
-            let inner: Vec<P> = r.corners.iter().map(|c| sol.corner(c).unwrap()).collect();
-            let v = json!({
-                "name": r.name,
-                "area_id": r.area_id,
-                "nodes": ring,
-                "inner": inner,
-                "area": polygon_area(&inner),
-                "image_area": areas.and_then(|a| a.get(rid)),
-            });
-            (rid.clone(), v)
-        })
-        .collect();
-    let outdoor: Vec<Value> = m
-        .rooms
-        .iter()
-        .filter(|(_, r)| r.kind == RoomKind::Outdoor && r.floor == id)
-        .map(|(rid, r)| {
-            let points: Vec<P> = r.corners.iter().map(|c| sol.corner(c).unwrap()).collect();
-            json!({"id": rid, "name": r.name, "points": points, "area": polygon_area(&points)})
-        })
-        .collect();
-    json!({
-        "id": id,
-        "name": floor.name,
-        "elevation": floor.elevation,
-        "height": param_value(m, sol, &floor.height),
-        "nodes": nodes,
-        "walls": walls,
-        "rooms": rooms,
-        "openings": openings_json(m, sol, &g, id),
-        "outdoor": outdoor,
-    })
-}
-
-/// Each opening on the floor, on its centreline wall. A field read from a parameter takes the
-/// parameter's solved value, and its source is `param:<name>`.
-fn openings_json(m: &Measurements, sol: &Solution, g: &Graph, floor: &str) -> Vec<Value> {
-    let value = |f: &Field| match &f.param {
-        Some(p) => param_value(m, sol, p),
-        None => f.value,
-    };
-    let source = |f: &Field| match (&f.param, &f.source) {
-        (Some(p), _) => Some(format!("param:{p}")),
-        (None, s) => s.clone(),
-    };
-    m.openings
-        .iter()
-        .filter(|o| m.rooms[&m.faces[&o.face].room].floor == floor)
-        .map(|o| {
-            let placed = graph::place_opening(m, sol, g, o);
-            let mut src = Map::new();
-            for (name, f) in o.fields() {
-                src.insert(name.to_string(), json!(source(f)));
-            }
-            if let Some(s) = &o.swing {
-                src.insert("swing".into(), json!(s.source));
-            }
-            json!({
-                "id": o.id,
-                "face": o.face,
-                "wall": placed.as_ref().map(|p| &p.wall),
-                "from": placed.as_ref().map(|p| &p.from),
-                "offset": placed.as_ref().map(|p| p.offset),
-                "width": value(&o.width),
-                "height": o.height.as_ref().and_then(value),
-                "sill": o.sill.as_ref().and_then(value),
-                "kind": o.kind,
-                "swing": o.swing.as_ref().map(|s| &s.value),
-                "source": src,
-            })
-        })
-        .collect()
-}
-
-/// The first kind of evidence that holds a face: tape, then the occupancy map, then the plan
-/// image; `derived` when only relations to other faces fix it.
-fn face_source(evidence: &[&str]) -> &'static str {
-    if evidence.contains(&"tape") {
-        "tape"
-    } else if evidence.contains(&"occupancy_map") {
-        "occupancy_map"
-    } else if evidence.contains(&"plan_image") {
-        "plan_image"
-    } else {
-        "derived"
     }
 }
 
-fn faces_json(m: &Measurements, sol: &Solution) -> Map<String, Value> {
-    m.faces
+/// Builds the plan.
+pub fn plan_json(m: &Measurements, sol: &Solution) -> Value {
+    let parameters: Map<String, Value> = m
+        .parameters
         .iter()
-        .map(|(id, f)| {
-            let (len, g) = sol.face_length(id).unwrap();
-            let taped = taped_length(m, id);
-            let ev = evidence(m, sol, id);
-            let (dir, angle) = direction(m, id);
-            let mut face = json!({
-                "room": f.room,
-                "from": f.from,
-                "to": f.to,
-                "kind": f.kind,
-                "thickness": thickness(m, sol, f),
-                "dir": dir,
-                "taped": taped,
-                "length": len,
-                "sigma": sol.sigma(&g),
-                "residual": taped.map(|t| len - t),
-                "source": face_source(&ev),
-                "evidence": ev,
-                "photo": sol.image_length(id),
-            });
-            if let Some(a) = angle {
-                face["angle"] = json!(a);
+        .map(|(id, p)| {
+            let mut v = match parameter(m, sol, id) {
+                Some((value, sigma)) => solved(value, sigma, parameter_evidence(m, id)),
+                None => json!({"evidence": parameter_evidence(m, id)}),
+            };
+            if let Some(u) = p.unit {
+                v["unit"] = json!(u);
             }
-            (id.clone(), face)
+            (id.clone(), v)
         })
-        .collect()
-}
-
-fn solve_json(m: &Measurements, sol: &Solution) -> Value {
+        .collect();
+    let sources: Map<String, Value> = m
+        .sources
+        .iter()
+        .filter_map(|(id, s)| {
+            let t = sol.transform(id).or(s.transform)?;
+            Some((id.clone(), json!({"transform": t})))
+        })
+        .collect();
+    let floors: Map<String, Value> = m
+        .floors
+        .iter()
+        .map(|(id, f)| (id.clone(), floor_json(m, sol, f)))
+        .collect();
+    let dimensions: Map<String, Value> = m
+        .dimensions
+        .iter()
+        .map(|(id, d)| {
+            let (e, _) = sol.distance(&d.from, &d.to).unwrap();
+            (id.clone(), json!({"residual": e.value - d.value}))
+        })
+        .collect();
     json!({
-        "parameters": parameters_json(m, sol),
-        "references": references_json(m, sol),
-        "residuals": residuals_json(m, sol),
-        "fit": crate::fit::fit(m, sol),
+        "name": m.name,
+        "parameters": parameters,
+        "sources": sources,
+        "floors": floors,
+        "dimensions": dimensions,
     })
 }
 
-/// Each reference's fitted transform, by id: an occupancy map's rotation, translation and scale
-/// onto the plan (`plan = scale R(phi) map + t`). A plan image has no fitted transform.
-fn references_json(m: &Measurements, sol: &Solution) -> Map<String, Value> {
-    m.references
+fn floor_json(m: &Measurements, sol: &Solution, floor: &Floor) -> Value {
+    let sides = m.room_sides(floor).expect("validated");
+    let nodes: Map<String, Value> = floor
+        .nodes
         .keys()
-        .filter_map(|id| {
-            let [phi, tx, ty, sc] = sol.map_transform(id)?;
-            let t = json!({
-                "kind": "occupancy_map",
-                "phi_deg": phi.to_degrees(),
-                "t": [tx, ty],
-                "scale": sc,
-            });
-            Some((id.clone(), t))
+        .map(|id| {
+            let (at, sigma) = sol.node(id).unwrap();
+            (id.clone(), json!({"at": at, "sigma": sigma}))
         })
-        .collect()
-}
-
-/// Solved less taped, per dimension: keyed by face for a length, `from->to` for a distance.
-fn residuals_json(m: &Measurements, sol: &Solution) -> Map<String, Value> {
-    m.dimensions
+        .collect();
+    let walls: Map<String, Value> = floor
+        .walls
         .iter()
-        .map(|d| match &d.target {
-            DimTarget::Length { face } => {
-                let (len, _) = sol.face_length(face).unwrap();
-                (face.clone(), json!(len - d.value))
+        .map(|(id, w)| {
+            let rooms: Vec<&str> = sides[id.as_str()].iter().map(|(r, _)| *r).collect();
+            let mut v = json!({"nodes": w.nodes});
+            if let Some(t) = &w.thickness {
+                v["thickness"] = json!(t);
             }
-            DimTarget::Between { a, b } => {
-                let (p, q) = (sol.corner(a).unwrap(), sol.corner(b).unwrap());
-                let r = (q[0] - p[0]).hypot(q[1] - p[1]) - d.value;
-                (format!("{a}<->{b}"), json!(r))
+            if let Some(k) = w.kind {
+                v["kind"] = json!(k);
             }
-            DimTarget::Distance { from, to } => {
-                let r = distance(m, sol, from, to) - d.value;
-                (format!("{from}->{to}"), json!(r))
+            v["rooms"] = json!(rooms);
+            if let Some(b) = w.beyond {
+                v["beyond"] = json!(b);
             }
+            (id.clone(), v)
         })
-        .collect()
-}
-
-fn parameters_json(m: &Measurements, sol: &Solution) -> Map<String, Value> {
-    m.parameters
+        .collect();
+    let rooms: Map<String, Value> = floor
+        .rooms
         .iter()
-        .map(|(name, p)| {
-            let k = p.scale();
-            let entry = match sol.param(name) {
-                Some((v, Some(col))) => json!({
-                    "unit": p.unit(),
-                    "value": v / k,
-                    "sigma": sol.cov[(col, col)].max(0.0).sqrt() / k,
-                    "estimated": true,
-                }),
-                Some((v, None)) => json!({
-                    "unit": p.unit(),
-                    "value": v / k,
-                    "sigma": if p.fixed { Some(0.0) } else { p.sigma },
-                    "estimated": false,
-                }),
-                None => {
-                    json!({"unit": p.unit(), "value": null, "sigma": null, "estimated": false})
+        .map(|(id, r)| {
+            let inner = sol.inner(id).unwrap();
+            let len = r.nodes.len();
+            let mut room_sides = Map::new();
+            for k in 0..len {
+                let (a, b) = (&r.nodes[k], &r.nodes[(k + 1) % len]);
+                let wall = wall_between(floor, a, b).unwrap();
+                let face = FaceRef {
+                    room: id.clone(),
+                    wall: wall.clone(),
+                };
+                let (e, _) = sol.side(&face).unwrap();
+                let ev = side_evidence(m, sol, &face, [a, b]);
+                room_sides.insert(wall.clone(), solved(e.value, Some(e.sigma), ev));
+            }
+            let mut v = json!({"name": r.name, "kind": r.kind});
+            if let Some(a) = &r.area_id {
+                v["area_id"] = json!(a);
+            }
+            v["nodes"] = json!(r.nodes);
+            v["inner"] = json!(inner);
+            v["area"] = json!(polygon_area(&inner));
+            v["sides"] = Value::Object(room_sides);
+            (id.clone(), v)
+        })
+        .collect();
+    let openings: Map<String, Value> = floor
+        .openings
+        .iter()
+        .map(|(id, o)| {
+            let mut v = json!({"wall": o.wall, "kind": o.kind, "from": o.from});
+            for name in OPENING_FIELDS {
+                if let Some(f) = o.field(name).and_then(|f| field_json(m, sol, f)) {
+                    v[name] = f;
                 }
-            };
-            (name.clone(), entry)
+            }
+            if let Some(l) = o.leaves {
+                v["leaves"] = json!(l);
+            }
+            if let Some(x) = o.motion {
+                v["motion"] = json!(x);
+            }
+            if let Some(x) = &o.into {
+                v["into"] = json!(x);
+            }
+            if let Some(x) = &o.hinge {
+                v["hinge"] = json!(x);
+            }
+            (id.clone(), v)
         })
-        .collect()
+        .collect();
+    let mut v = json!({"name": floor.name});
+    if let Some(f) = &floor.floor_id {
+        v["floor_id"] = json!(f);
+    }
+    v["elevation"] = json!(floor.elevation);
+    v["height"] = json!(floor.height);
+    v["nodes"] = Value::Object(nodes);
+    v["walls"] = Value::Object(walls);
+    v["rooms"] = Value::Object(rooms);
+    v["openings"] = Value::Object(openings);
+    v
 }

@@ -7,8 +7,7 @@
 use indexmap::IndexMap;
 use serde::Serialize;
 
-use crate::model::{DimTarget, Measurements, Reference};
-use crate::plan::signed_area;
+use crate::model::{signed_area2, Measurements};
 use crate::problem::ResidualOrigin;
 use crate::solve::Solution;
 
@@ -30,9 +29,10 @@ pub struct Fit {
     pub residuals: usize,
     pub unknowns: usize,
     /// `cost / (residuals - unknowns)`; absent when there are no more residuals than unknowns.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub cost_per_dof: Option<f64>,
     pub limit: f64,
-    /// Rooms whose solved corners run anticlockwise: folded over one of their own walls.
+    /// Rooms whose solved corners run the other way from their sketch: folded over a wall.
     pub folded: Vec<String>,
     /// The evidence furthest from its reading, worst first.
     pub worst: Vec<Strained>,
@@ -40,35 +40,31 @@ pub struct Fit {
 
 pub(crate) fn origin_label(m: &Measurements, o: &ResidualOrigin) -> String {
     match o {
-        ResidualOrigin::Origin(f) => format!("floor {f}: origin {}", m.floors[f].origin.corner),
+        ResidualOrigin::Sketch(n) => format!("sketch {n}"),
+        ResidualOrigin::Parameter(p) => format!("parameter {p}"),
         ResidualOrigin::Constraint(i) => {
             let c = &m.constraints[*i];
-            format!(
-                "constraint {i}: {} {}",
-                c.relation.kind(),
-                c.relation.subjects().join(" ")
-            )
+            format!("constraint {i}: {} {}", c.kind(), c.subjects().join(" "))
         }
-        ResidualOrigin::Dimension(i) => match &m.dimensions[*i].target {
-            DimTarget::Length { face } => format!("dimension {i}: length {face}"),
-            DimTarget::Distance { from, to } => format!("dimension {i}: distance {from} -> {to}"),
-            DimTarget::Between { a, b } => format!("dimension {i}: between {a} and {b}"),
-        },
-        ResidualOrigin::PlanLength { reference, face } => format!("{reference}: length {face}"),
-        ResidualOrigin::Segment { reference, index } => {
-            let face = match &m.references[reference] {
-                Reference::OccupancyMap(om) => om.segments[*index].face.as_str(),
-                _ => "",
-            };
-            format!("{reference}: segment {index} on {face}")
+        ResidualOrigin::Dimension(d) => {
+            let dim = &m.dimensions[d];
+            format!("dimension {d}: {} to {}", dim.from, dim.to)
         }
-        ResidualOrigin::Prior(p) => format!("parameter {p}: prior"),
-        ResidualOrigin::Sketch(c) => format!("sketch {c}"),
+        ResidualOrigin::Pick { source, index } => {
+            let at = &m.sources[source].picks[*index].at;
+            match &at.room {
+                Some(r) => format!("{source}: pick {index} at {r}@{}", at.node),
+                None => format!("{source}: pick {index} at node {}", at.node),
+            }
+        }
+        ResidualOrigin::Segment { source, index } => {
+            let face = &m.sources[source].segments[*index].face;
+            format!("{source}: segment {index} on {face}")
+        }
     }
 }
 
-/// Every piece of evidence by its root mean square residual, worst first. Sketch priors are left
-/// out.
+/// Every piece of evidence by its root mean square residual, worst first. The sketch is left out.
 pub(crate) fn strain(m: &Measurements, sol: &Solution) -> Vec<Strained> {
     let mut by_origin: IndexMap<String, (f64, usize)> = IndexMap::new();
     for (o, r) in sol.residual_origins() {
@@ -94,12 +90,14 @@ pub fn fit(m: &Measurements, sol: &Solution) -> Fit {
     let residuals = sol.residuals.len();
     let unknowns = sol.unknowns();
     let cost_per_dof = (residuals > unknowns).then(|| sol.cost / (residuals - unknowns) as f64);
-    let folded: Vec<String> = m
+    let (_, floor) = m.floor();
+    let folded: Vec<String> = floor
         .rooms
         .iter()
-        .filter(|(_, r)| {
-            let poly: Vec<[f64; 2]> = r.corners.iter().filter_map(|c| sol.corner(c)).collect();
-            signed_area(&poly) <= 0.0
+        .filter(|(id, r)| {
+            let sketch: Vec<[f64; 2]> = r.nodes.iter().map(|n| floor.nodes[n].at).collect();
+            let solved = sol.inner(id).unwrap();
+            signed_area2(&sketch).signum() != signed_area2(&solved).signum()
         })
         .map(|(id, _)| id.clone())
         .collect();

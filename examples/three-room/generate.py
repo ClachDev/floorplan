@@ -1,81 +1,137 @@
-"""Writes this directory's measurements.json from a centreline model, so every reading agrees with
-the model exactly: `python3 examples/three-room/generate.py examples/three-room/measurements.json`."""
-import json, sys
+"""Writes this directory's measurements.json from known nodes and wall thicknesses, so every
+reading agrees with the model exactly:
 
-T = {"wall_outer": 0.30, "wall_inner": 0.10, "wall_spine": 0.15}
-# centrelines: outer walls at x=0, x=7, y=0, y=6; the partition at x=4 down to the spine at y=4
-o, i, s = T["wall_outer"] / 2, T["wall_inner"] / 2, T["wall_spine"] / 2
-box = {
-    "lounge": (0 + o, 4 - i, 0 + o, 4 - s),
-    "study": (4 + i, 7 - o, 0 + o, 4 - s),
-    "passage": (0 + o, 7 - o, 4 + s, 6 - o),
+    python3 examples/three-room/generate.py examples/three-room/measurements.json
+
+A lounge and a study side by side, a passage along their south side. The partition between lounge
+and study ends on the spine wall, which splits there into two walls held collinear."""
+import json, math, sys
+
+T = {"outer_wall": 0.30, "inner_wall": 0.10, "spine_wall": 0.15}
+NODES = {
+    "corner_nw": (0.0, 0.0), "top_mid": (4.0, 0.0), "corner_ne": (7.0, 0.0),
+    "spine_e": (7.0, -4.0), "corner_se": (7.0, -6.0), "corner_sw": (0.0, -6.0),
+    "spine_w": (0.0, -4.0), "spine_mid": (4.0, -4.0),
 }
-shift = (o, o)
-prefix = {"lounge": "lg", "study": "sd", "passage": "ps"}
-corner, rooms, faces = {}, {}, {}
-names = {"lounge": "Lounge", "study": "Study", "passage": "Passage"}
-area = {"lounge": "lounge", "study": "study", "passage": None}
-thick = {
-    "lounge": {"n": "wall_outer", "e": "wall_inner", "s": "wall_spine", "w": "wall_outer"},
-    "study": {"n": "wall_outer", "e": "wall_outer", "s": "wall_spine", "w": "wall_inner"},
-    "passage": {"n": "wall_spine", "e": "wall_outer", "s": "wall_outer", "w": "wall_outer"},
+WALLS = {
+    "lounge_north": ("corner_nw", "top_mid", "outer_wall"),
+    "study_north": ("top_mid", "corner_ne", "outer_wall"),
+    "study_east": ("corner_ne", "spine_e", "outer_wall"),
+    "passage_east": ("spine_e", "corner_se", "outer_wall"),
+    "passage_south": ("corner_se", "corner_sw", "outer_wall"),
+    "passage_west": ("corner_sw", "spine_w", "outer_wall"),
+    "lounge_west": ("spine_w", "corner_nw", "outer_wall"),
+    "lounge_study": ("top_mid", "spine_mid", "inner_wall"),
+    "lounge_passage": ("spine_w", "spine_mid", "spine_wall"),
+    "study_passage": ("spine_mid", "spine_e", "spine_wall"),
 }
-for r, (x0, x1, y0, y1) in box.items():
-    p = prefix[r]
-    c = {"nw": (x0, y0), "ne": (x1, y0), "se": (x1, y1), "sw": (x0, y1)}
-    ids = []
-    for k, (x, y) in c.items():
-        corner[f"{p}_{k}"] = (round(x - shift[0], 6), round(y - shift[1], 6))
-        ids.append(f"{p}_{k}")
-    rooms[r] = {"name": names[r], "floor": "ground", "kind": "indoor", "area_id": area[r], "corners": ids}
-    for side, (a, b) in {"n": ("nw", "ne"), "e": ("ne", "se"), "s": ("se", "sw"), "w": ("sw", "nw")}.items():
-        t = thick[r][side]
-        kind = "exterior" if t == "wall_outer" else "interior"
-        faces[f"{p}_{side}"] = {"from": f"{p}_{a}", "to": f"{p}_{b}", "room": r, "thickness": t, "kind": kind}
+ROOMS = {
+    "lounge": ("Lounge", ["corner_nw", "top_mid", "spine_mid", "spine_w"]),
+    "study": ("Study", ["top_mid", "corner_ne", "spine_e", "spine_mid"]),
+    "passage": ("Passage", ["spine_w", "spine_mid", "spine_e", "corner_se", "corner_sw"]),
+}
+
+
+def wall_between(a, b):
+    return next(w for w, (p, q, _) in WALLS.items() if {p, q} == {a, b})
+
+
+def area2(points):
+    return sum(p[0] * q[1] - q[0] * p[1] for p, q in zip(points, points[1:] + points[:1]))
+
+
+def corner(room, node):
+    """Where the room-side faces of the room's two walls at the node meet; the node projected onto
+    the faces where the walls are in line."""
+    loop = ROOMS[room][1]
+    turn = 1 if area2([NODES[n] for n in loop]) > 0 else -1
+    k = loop.index(node)
+    normals = []
+    for a, b in [(loop[k - 1], node), (node, loop[(k + 1) % len(loop)])]:
+        (x0, y0), (x1, y1) = NODES[a], NODES[b]
+        length = math.hypot(x1 - x0, y1 - y0)
+        normal = (-(y1 - y0) / length * turn, (x1 - x0) / length * turn)
+        normals.append((normal, T[WALLS[wall_between(a, b)][2]] / 2))
+    ((ax, ay), ha), ((bx, by), hb) = normals
+    x, y = NODES[node]
+    det = ax * by - ay * bx
+    if abs(det) < 1e-12:
+        return (x + ax * ha, y + ay * ha)
+    return (x + (ha * by - hb * ay) / det, y + (hb * ax - ha * bx) / det)
+
+
+def tape(room, a, b):
+    (x0, y0), (x1, y1) = corner(room, a), corner(room, b)
+    return {"from": {"room": room, "node": a}, "to": {"room": room, "node": b},
+            "value": round(math.hypot(x1 - x0, y1 - y0), 6), "source": "tape"}
+
 
 nudge = [(0.03, -0.02), (-0.02, 0.025), (0.015, 0.03), (-0.03, -0.01)]
-sketch = {k: [round(v[0] + nudge[n % 4][0], 3), round(v[1] + nudge[n % 4][1], 3)] for n, (k, v) in enumerate(corner.items())}
+nodes = {n: {"at": [0, 0] if n == "corner_nw" else [round(x + nudge[i % 4][0], 3), round(y + nudge[i % 4][1], 3)]}
+         for i, (n, (x, y)) in enumerate(NODES.items())}
+walls = {}
+for w, (a, b, t) in WALLS.items():
+    walls[w] = {"nodes": [a, b], "thickness": t}
+    if sum(wall_between(p, q) == w for _, loop in ROOMS.values() for p, q in zip(loop, loop[1:] + loop[:1])) == 1:
+        walls[w]["beyond"] = "outside"
 
-def length(f):
-    a, b = corner[faces[f]["from"]], corner[faces[f]["to"]]
-    return round(abs(a[0] - b[0]) + abs(a[1] - b[1]), 4)
-
-constraints = []
-for f in faces:
-    kind = "horizontal" if f[-1] in "ns" else "vertical"
-    constraints.append({"kind": kind, "face": f, "basis": "observed", "source": "site"})
-for pair, t in [(["lg_e", "sd_w"], "wall_inner"), (["lg_s", "ps_n"], "wall_spine"), (["sd_s", "ps_n"], "wall_spine")]:
-    constraints.append({"kind": "parallel_offset", "faces": pair, "thickness": t, "basis": "observed", "source": "site"})
-for pair in [["lg_n", "sd_n"], ["lg_w", "ps_w"], ["sd_e", "ps_e"]]:
-    constraints.append({"kind": "collinear", "faces": pair, "basis": "observed", "source": "site"})
-
+site = lambda kind, **k: {"kind": kind, **k, "source": "site"}
+constraints = [
+    site("horizontal", wall="lounge_north"), site("collinear", walls=["lounge_north", "study_north"]),
+    site("vertical", wall="study_east"), site("collinear", walls=["study_east", "passage_east"]),
+    site("horizontal", wall="passage_south"),
+    site("vertical", wall="lounge_west"), site("collinear", walls=["lounge_west", "passage_west"]),
+    site("vertical", wall="lounge_study"),
+    site("horizontal", wall="lounge_passage"), site("collinear", walls=["lounge_passage", "study_passage"]),
+]
+dimensions = {
+    "lounge_n": tape("lounge", "corner_nw", "top_mid"),
+    "lounge_e": tape("lounge", "top_mid", "spine_mid"),
+    "lounge_s": tape("lounge", "spine_mid", "spine_w"),
+    "lounge_w": tape("lounge", "spine_w", "corner_nw"),
+    "study_n": tape("study", "top_mid", "corner_ne"),
+    "study_e": tape("study", "corner_ne", "spine_e"),
+    "study_s": tape("study", "spine_e", "spine_mid"),
+    "study_w": tape("study", "spine_mid", "top_mid"),
+    "passage_n": tape("passage", "spine_w", "spine_e"),
+    "passage_e": tape("passage", "spine_e", "corner_se"),
+    "passage_s": tape("passage", "corner_se", "corner_sw"),
+    "passage_w": tape("passage", "corner_sw", "spine_w"),
+}
+taped = lambda v: {"value": v, "source": "tape"}
 m = {
-    "units": "m",
-    "settings": {"complete_sigma": 0.05, "sigma": {"direction": 0.002, "offset": 0.005, "tape": 0.01}},
+    "name": "Three-room home",
+    "origin": "corner_nw",
+    "settings": {"complete_sigma": 0.05, "constraint_sigma": 0.002},
     "sources": {
-        "tape": {"kind": "tape", "date": "2026-12-02", "note": "synthetic readings, exact to the model"},
+        "tape": {"kind": "tape", "date": "2026-12-02", "sigma": 0.01, "note": "synthetic readings, exact to the model"},
         "site": {"kind": "site", "note": "square walls, seen on site"},
     },
     "parameters": {
-        "wall_outer": {"prior": T["wall_outer"], "sigma": 0.005, "source": "tape", "note": "taped at the window reveal"},
-        "wall_inner": {"prior": T["wall_inner"], "sigma": 0.005, "source": "tape", "note": "taped at the lounge/study doorway"},
-        "wall_spine": {"prior": T["wall_spine"], "sigma": 0.005, "source": "tape", "note": "taped at the lounge door reveal"},
-        "room_height": {"prior": 2.5, "sigma": 0.005, "source": "tape"},
+        "outer_wall": {"value": T["outer_wall"], "sigma": 0.005, "source": "tape", "note": "taped at the window reveal"},
+        "inner_wall": {"value": T["inner_wall"], "sigma": 0.005, "source": "tape", "note": "taped at the lounge/study doorway"},
+        "spine_wall": {"value": T["spine_wall"], "sigma": 0.005, "source": "tape", "note": "taped at the lounge door reveal"},
+        "storey_height": {"value": 2.5, "sigma": 0.005, "source": "tape"},
     },
-    "floors": {"ground": {"name": "Ground floor", "elevation": 0, "height": "room_height", "origin": {"corner": "lg_nw"}}},
-    "sketch": sketch,
-    "rooms": rooms,
-    "faces": faces,
+    "floors": {"ground": {
+        "name": "Ground floor", "elevation": 0, "height": "storey_height",
+        "nodes": nodes,
+        "walls": walls,
+        "rooms": {r: {"name": name, "kind": "indoor", **({"area_id": r} if r != "passage" else {}), "nodes": loop}
+                  for r, (name, loop) in ROOMS.items()},
+        "openings": {
+            "lounge_window": {
+                "wall": "lounge_north", "kind": "window", "from": {"room": "lounge", "node": "corner_nw"},
+                "offset": taped(1.0), "width": taped(1.5), "height": taped(1.2), "sill": taped(0.9)},
+            "lounge_door": {
+                "wall": "lounge_passage", "kind": "door", "from": {"room": "lounge", "node": "spine_w"},
+                "offset": taped(1.2), "width": taped(0.8), "height": taped(2.0),
+                "leaves": 1, "motion": "hinged", "into": "lounge", "hinge": "spine_w"},
+        },
+    }},
     "constraints": constraints,
-    "dimensions": [{"kind": "length", "face": f, "value": length(f), "sigma": 0.01, "source": "tape"} for f in faces],
-    "openings": [
-        {"id": "lounge.window", "face": "lg_n", "from": "lg_nw", "kind": "window",
-         "offset": {"value": 1.0, "source": "tape"}, "width": {"value": 1.5, "source": "tape"},
-         "height": {"value": 1.2, "source": "tape"}, "sill": {"value": 0.9, "source": "tape"}},
-        {"id": "lounge.door", "face": "ps_n", "from": "ps_nw", "kind": "door",
-         "offset": {"value": 1.2, "source": "tape"}, "width": {"value": 0.8, "source": "tape"},
-         "height": {"value": 2.0, "source": "tape"}, "swing": {"value": "in", "source": "site"}},
-    ],
+    "dimensions": dimensions,
 }
-json.dump(m, open(sys.argv[1], "w"), indent=2)
-open(sys.argv[1], "a").write("\n")
+with open(sys.argv[1], "w") as f:
+    json.dump(m, f, indent=2)
+    f.write("\n")
